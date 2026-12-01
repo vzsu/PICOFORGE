@@ -88,6 +88,17 @@ Format: `- [ ] P<phase> · <item> · tests: <IDs> · spec: docs/NN §x`. Top unb
 ## Later phases
 P4 UI shell · P5 low-end rendering · P7 modes and analysis · P8 capture · P9 packaging — expand when P3 is green.
 
+## NEXT · UI/UX fixes (human 2026-12-01; start only when the human says "go")
+Human: "some ui ux are not working like the move icons and snapping feature and the sidebar icons is
+just for showcase and the not realtime UI changes when i select the new object or project with the
+side bar and in the settings it should provide the actual ip address that it receives in realtime and
+then gives a copyblock prompt for the agent how it can access and know how to properly use this"
+- [ ] UX-1 · Viewport Move / Rotate tools work: gizmo on the selected part (W move, E rotate, R scale), snapping 1 mm / 15° (Shift 0.1 mm / 1°, Ctrl off), numeric entry, live Δx Δy Δz readout, one `part.transform` command on release, undo; the viewport applies each part's trs · spec: docs/08 §4.2 · tests: CAD-XFORM-01
+- [ ] UX-2 · Every sidebar rail icon does something real (Projects, Designs, Runs, Agents, Settings): no showcase-only buttons; Section / Measure / Capture tools too, or hidden until built · spec: docs/02 §1
+- [ ] UX-3 · Realtime UI on selection: picking a project, design, run or part in the sidebar/explorer updates chat, brief, viewport, parts list and files at once, with no reload and no stale state · spec: docs/02 §1, docs/03
+- [ ] UX-4 · Settings → MCP connections shows the address(es) the server is actually reachable at, live (refreshes when it changes), plus a copy block: the connect command and a ready-to-paste agent prompt (read picoforge://guide, open_project, post_message, brief → build → inspect → capture, ctx.Part for separate parts, get_scene / set_param), token masked until revealed · spec: docs/14 §10, docs/02 §6
+  - SECURITY (decide at "go"): the server binds 127.0.0.1 only. Showing a LAN IP that other machines can use means binding 0.0.0.0, which exposes the token-protected MCP and API to the network. Default: show the loopback URL; LAN access only as an explicit opt-in toggle.
+
 ## P10 · Print (human 2026-12-01: "put this in after the base model of this app is ready")
 Starts after P9. Proposed spec wording: devlog 2026-12-01, SPEC-GAP-PRINT-01/02.
 - [ ] P10 · Print profiles per material and process (FDM, resin, SLS, SLM): layer height, nozzle, temperatures, density, cost/kg · SPEC-GAP-PRINT-02
