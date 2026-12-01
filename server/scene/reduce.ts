@@ -37,6 +37,7 @@ export function touchedKeys(cmd: ReducibleCommand): string[] {
     case "node.hide":
     case "node.show":
     case "nurbs.edit":
+    case "node.data":
       return [`node:${cmd.nodeId}`];
     case "param.set":
     case "param.remove":
@@ -73,6 +74,23 @@ function subtree(nodes: SceneNode[], rootId: string): SceneNode[] {
     for (const c of nodes) if (c.parentId === n.id) queue.push(c.id);
   }
   return out;
+}
+
+/**
+ * Parts that read any of `names` (ctx.Part records its reads in data.reads), plus the ops built
+ * from them. A part without recorded reads rebuilds on every change.
+ */
+function partsReading(nodes: SceneNode[], names: Set<string>): string[] {
+  const hit = new Set<string>();
+  for (const n of nodes) {
+    if (n.kind !== "part") continue;
+    const reads = z.array(z.string()).safeParse(n.data.reads);
+    if (!reads.success || reads.data.some((r) => names.has(r))) {
+      hit.add(n.id);
+      for (const d of dependents(nodes, n.id)) hit.add(d);
+    }
+  }
+  return [...hit];
 }
 
 /** Op nodes downstream of `id` (they combine it, directly or through other ops). */
@@ -187,6 +205,17 @@ export function applyCommand(
       });
     }
 
+    case "node.data": {
+      const n = nodeById(s, cmd.nodeId);
+      if (!n) return fail("NOT_FOUND", `no node ${cmd.nodeId}`);
+      const nodes = s.nodes.map((x) => (x.id === n.id ? { ...x, data: cmd.data } : x));
+      return ok({
+        state: { ...s, nodes },
+        inverse: { t: "node.data", nodeId: n.id, data: n.data },
+        rebuild: [],
+      });
+    }
+
     case "node.delete": {
       const root = nodeById(s, cmd.nodeId);
       if (!root) return fail("NOT_FOUND", `no node ${cmd.nodeId}`);
@@ -244,15 +273,21 @@ export function applyCommand(
     case "param.set": {
       const p = s.params.find((x) => x.id === cmd.paramId);
       if (!p) return fail("NOT_FOUND", `no parameter ${cmd.paramId}`);
+      const source = cmd.source ?? p.source;
       const params = withValues(
-        s.params.map((x) => (x.id === p.id ? { ...x, expr: cmd.expr } : x)),
+        s.params.map((x) => (x.id === p.id ? { ...x, expr: cmd.expr, source } : x)),
       );
       if (!params.ok) return params;
+      // Changed values: this parameter and every one whose expression depends on it.
+      const changed = new Set(
+        params.value.filter((x) => x.value !== s.params.find((o) => o.id === x.id)?.value)
+          .map((x) => x.name),
+      );
+      changed.add(p.name);
       return ok({
         state: { ...s, params: params.value },
-        inverse: { t: "param.set", paramId: p.id, expr: p.expr },
-        // Without per-part reads_params every part rebuilds; P2 narrows this with ctx.Part reads.
-        rebuild: s.nodes.filter((n) => n.kind === "part").map((n) => n.id),
+        inverse: { t: "param.set", paramId: p.id, expr: p.expr, source: p.source },
+        rebuild: partsReading(s.nodes, changed),
       });
     }
 

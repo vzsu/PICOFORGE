@@ -51,6 +51,16 @@ export interface LiveRun {
   stepsDone: string[];
 }
 
+/** A separate printable part of the build (docs/08 §1): its own mesh, material and mass. */
+export interface LivePart {
+  name: string;
+  material: string;
+  url: string;
+  volumeCm3: number | null;
+  massG: number | null;
+  watertight: boolean | null;
+}
+
 export interface LiveGeometry {
   /** The run that built it (its folder holds design.cs, brief.json, part.stl). */
   runId: string | null;
@@ -59,6 +69,36 @@ export interface LiveGeometry {
   massKg: number | null;
   triangles: number;
   watertight: boolean;
+  /** Separate parts in build order; empty for a single-mesh design. */
+  parts: LivePart[];
+}
+
+/** Display parts with a served mesh, from geometry.ready or the latest-part REST answer. */
+export function parseParts(v: unknown): LivePart[] {
+  if (!Array.isArray(v)) return [];
+  return v.flatMap((p): LivePart[] => {
+    if (!isRecord(p) || p.display === false) return [];
+    const name = str(p.name), material = str(p.material), url = str(p.url);
+    if (!name || !material || !url) return [];
+    const st = isRecord(p.stats) ? p.stats : null;
+    return [{
+      name,
+      material,
+      url,
+      volumeCm3: st ? num(st.volumeCm3) : null,
+      massG: st ? num(st.massG) : null,
+      watertight: st && typeof st.watertight === "boolean" ? st.watertight : null,
+    }];
+  });
+}
+
+/** Total mass: the parts' own materials when known, else the brief material's density. */
+function massKgOf(volumeCm3: number, parts: LivePart[], material: string | null | undefined): number | null {
+  if (parts.length > 0 && parts.every((p) => p.massG !== null)) {
+    return parts.reduce((a, p) => a + (p.massG ?? 0), 0) / 1000;
+  }
+  const rho = material ? DENSITY[material] : undefined;
+  return rho ? (volumeCm3 * rho) / 1000 : null;
 }
 
 export interface LiveState {
@@ -200,7 +240,9 @@ export function reduce(s: LiveState, ev: WsEvent, now = Date.now()): LiveState {
         },
         // a new assistant paragraph per orchestrator step keeps turns readable
         messages: breakAssistant(s.messages, runId),
-        geometry: prev ? s.geometry : null,
+        // A window that joined mid-run (an agent opened this project and built at once) never saw
+        // the run start; the part this run already delivered must survive its own status updates.
+        geometry: prev || s.geometry?.runId === runId ? s.geometry : null,
         error: prev ? s.error : null,
       };
     }
@@ -254,7 +296,7 @@ export function reduce(s: LiveState, ev: WsEvent, now = Date.now()): LiveState {
       const st = isRecord(ev.stats) ? ev.stats : null;
       const vol = st ? num(st.volumeCm3) : null;
       if (!url || !st || vol === null) return s;
-      const rho = s.brief ? DENSITY[s.brief.material] : undefined;
+      const parts = parseParts(ev.parts);
       return {
         ...s,
         savedAt: now,
@@ -262,9 +304,10 @@ export function reduce(s: LiveState, ev: WsEvent, now = Date.now()): LiveState {
           runId: str(ev.runId),
           url,
           volumeCm3: vol,
-          massKg: rho ? (vol * rho) / 1000 : null,
+          massKg: massKgOf(vol, parts, s.brief?.material),
           triangles: num(st.triangles) ?? 0,
           watertight: st.watertight === true,
+          parts,
         },
       };
     }
@@ -425,7 +468,7 @@ class LiveSession {
     const url = p ? str(p.url) : null, vol = st ? num(st.volumeCm3) : null;
     if (!p || !st || !url || vol === null || this.convId !== convId || this.state.geometry) return;
     const material = str(st.material);
-    const rho = material ? DENSITY[material] : undefined;
+    const parts = parseParts(p.parts);
     this.set({
       ...this.state,
       savedAt: num(p.savedAt),
@@ -434,9 +477,10 @@ class LiveSession {
         runId: str(p.runId),
         url,
         volumeCm3: vol,
-        massKg: rho ? (vol * rho) / 1000 : null,
+        massKg: massKgOf(vol, parts, material),
         triangles: num(st.triangles) ?? 0,
         watertight: st.watertight === true,
+        parts,
       },
     });
   }

@@ -36,10 +36,32 @@ export const engineCompileResultSchema = z.object({
   dllCached: z.boolean().optional(),
 });
 
+/** One ctx.Part / ctx.Op row of a build (Runner.cs ExportParts, docs/08 §1). */
+export const enginePartSchema = z.object({
+  name: z.string(),
+  kind: z.enum(["part", "op"]),
+  material: z.string(),
+  reads: z.array(z.string()).default([]),
+  op: z.enum(["union", "subtract", "intersect"]).nullable().default(null),
+  inputs: z.array(z.string()).default([]),
+  display: z.boolean(),
+  file: z.string().nullable().default(null),
+  stats: z.object({
+    volumeCm3: z.number(),
+    massG: z.number(),
+    bboxMin: vec3,
+    bboxMax: vec3,
+    triangles: z.number().int().nonnegative(),
+    watertight: z.boolean(),
+  }).nullable().default(null),
+});
+export type EnginePart = z.infer<typeof enginePartSchema>;
+
 export const engineRunResultSchema = z.object({
   ok: z.boolean(),
   stats: engineStatsSchema.optional(),
   files: z.record(z.string().nullable()).optional(),
+  parts: z.array(enginePartSchema).nullable().optional(),
   log: z.array(z.string()).optional(),
   error: engineErrorSchema.optional(),
 });
@@ -176,6 +198,8 @@ export interface EngineRunParams {
   params?: Record<string, number>;
   /** Voxel size from the accepted brief (`voxel_size_mm`); the engine defaults to 0.5 mm. */
   voxelMm?: number;
+  /** Brief material name: ctx.oMat and the default material of every ctx.Part. */
+  material?: string;
   limits?: { timeoutS?: number; maxRssMiB?: number; maxCells?: number };
   exports?: string[];
   outDir: string;

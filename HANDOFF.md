@@ -1,46 +1,61 @@
-# HANDOFF · 2026-11-26 · Claude (lead)
+# HANDOFF · 2026-12-01 · Claude (lead)
 
 ## Phase
-P0 gate: everything green except `smoke:live` (a real model costs money; needs your approval and key).
-On branch `p1-contracts`: P1 step A/B done, and at your request P6 (MCP) is pulled forward. An AI
-agent (Claude Code, Cursor …) can now drive PicoForge over MCP, and the open window shows its work live.
+- P0 gate: green except `smoke:live` (a real model costs money; it needs your approval and key).
+- **P1 Contracts: gate green.** Schema round-trips pass, and fuzzed frames never crash the client.
+- **P2 Parts and autosave: in progress.** Done so far:
+  - parametric tables, expression engine, edit log with undo/redo and snapshots;
+  - `ctx.Part` / `ctx.Op` separate parts end to end, with scene sync and parameter-edit rebuilds.
+- P6 MCP was pulled forward and is done, plus the scene tools.
+- Branch `p1-contracts`.
+- Print profiles, printability checks and the print animation are P10, after P9 (your 2026-12-01 call).
 
 ## Works now
-- `deno task check`: 147 passed / 0 failed (fmt, lint, server + app typecheck, unit/golden/drill/MCP tests).
-- `deno task guide:check`: the 4 worked examples in `PICOFORGE_AGENT_GUIDE.md` build on the real engine
-  through the MCP path (plate, BCC lattice, gyroid heat sink, quiet 3-inch FPV prop; all watertight).
-- `npx playwright test e2e/flows/mcpLive.spec.ts`: UI-FLOW-mcp-live passes. A scripted MCP agent's
-  request, plan, brief, build, capture and report all show live in the studio. Request to built part
-  takes 12.4 s; the PNG capture is 237 KB; 0 console errors. Screenshot: `reports/ui/flow-mcp-live.png`.
-- **Use it with Claude Code** (no Anthropic key needed in PicoForge: the agent's own model does the thinking):
-  1. `deno task start` (or the headless server).
-  2. `deno task mcp:connect` prints `claude mcp add --transport http picoforge http://127.0.0.1:7317/mcp --header "X-PicoForge-Token: …"`.
-  3. In Claude Code: "Using the picoforge MCP server, read picoforge://guide, open project "FPV props"
-     and design a quiet 3-blade propeller for a 3 inch FPV drone …" (more prompts in the guide §11).
-- In-app chat with a real model: the composer mode (LOW/STD/DEEP/RAMAN) now sets the effort; the model
-  and fast mode come from Settings (server side). It needs your API key, which only you enter.
+- `deno task check`: 183 passed / 0 failed.
+- `dotnet test engine/PicoForge.sln`: Kit 20/20, ForgeEngine 29/29 (including ENG-PARTS-01).
+- `deno task guide:check`: the 5 guide examples build on the real engine through MCP. The new `stack`
+  example is a multi-material assembly: two CF plates of 18.6 g and 17.3 g, and Al standoffs of 4.2 g.
+- `npx playwright test e2e/flows`: 4/4 (fan-mock, mcp-live, studio-controls, parts).
+- **Separate parts.** Design code registers parts with `ctx.Part("name", () => …, "Material")` and
+  combines them with `ctx.Op("name", BoolOp.Subtract, "a", "b")`. Then:
+  - the engine exports one STL per printable part, with material, mass and which parameters it read;
+  - the window shows each part as its own mesh in its material's look, with hover and select per part
+    (selection colour), an eye button to hide a part, and an explode slider;
+  - the explorer lists each part with material and mass, and each part STL is a separate download;
+  - the parts and the brief's parameters land in the scene (one undo step per build).
+- **Parameter edits.**
+  - `set_param` (agents), or a WS `cmd param.set` (window), changes a value or an expression.
+  - The edit is logged with its inverse and undoable; STALE_REV guards concurrent edits.
+  - Only the parts that read the parameter are marked for rebuild. The latest design rebuilds with the
+    new value (coalesced per project), and the window follows.
+  - A user's or agent's value beats the brief's on later builds.
+- **Agent tools:** `get_scene`, `set_param`, `transform_part`, `add_op` and `fork_variant`, all
+  documented in the guide (§3, §9c, example 5).
 
 ## Half-done (exact files and state)
-- Settings overlay in the new main screen (key field + Test, model, effort per mode, fast toggle): the
-  server API is done (`/api/settings`, `/api/settings/test-key`, `/api/models` with `fast`); the UI is
-  not built. The old `app/src/panels/SettingsDialog.tsx` is stale (old model list) and not mounted.
-- `e2e/flows/fanMock.spec.ts` still has its own copy of the server-boot code that
-  `e2e/flows/liveServer.ts` now provides.
+- No UI yet for editing parameters or transforming parts in the window. The bus and WS commands exist
+  (`server/scene/bus.ts`, `cmd` / `undo` / `redo` frames). The inspector sheet is BACKLOG P4.
+- The brief card shows the brief's original numbers, not edited scene values; the inspector will show
+  scene params.
+- `transform_part` / `part.transform` is stored in the scene. The viewport does not yet apply a part's
+  trs, and builds do not apply it to ops (docs/08 §4.2 gizmo is P2/P4).
+- Per-part cache (DATA-CACHE-*), the emitter with the user region (CAD-EQUIV/REGION) and the autosave
+  drills (DATA-AUTOSAVE-02/03) are still open in P2.
 
 ## Next step (do this first)
-1. Try the MCP flow with Claude Code (steps above). Tell me what the agent got wrong; the guide is the
-   lever.
-2. With your approval: enter your key yourself, then `PICOFORGE_LIVE_OK=1 deno task smoke:live`.
-3. Build the Settings overlay (BACKLOG "Settings UI").
+1. Try a multi-part design with Claude Code: "using picoforge, design a 3-inch FPV frame as separate
+   printable parts …". Guide §9c teaches `ctx.Part`.
+2. Continue P2: per-part cache, the emitter/user region, autosave drills; then P3 progressive preview.
 
 ## Red items
 - Failing tests: none.
+- The min-wall probe reads about 25 % low on thin slabs: 1.49 mm on a 2.0 mm CF plate. The guide
+  example uses 2.5 mm plates. See BACKLOG P5.
 - Budgets not met: first preview 17.9 s (≤ 10 s, P3); param rebuild 6.1 s (< 3 s, P2).
-- Blade edges look serrated at 0.25–0.5 mm voxels (engine mesh, P2).
-- Mass readout shows kg with 3 decimals, so a 1.2 g prop reads 0.001 kg (should switch to g).
 
 ## Open questions for the human
-- **Rotate the leaked API key** (old `start.bat` / `conversations/15-JJULY.md` in `ChaitanyaDewangan/picoForge`).
+- **Rotate the leaked API key.** It sits in the old `start.bat` and `conversations/15-JJULY.md` in
+  `ChaitanyaDewangan/picoForge`. B-014 (fixed) also made `secret.env` readable over `/files` for a while.
 - Approve one `smoke:live` run.
 - Accept ADR-001/002/003.
 - SPEC-GAPs:
@@ -48,13 +63,15 @@ agent (Claude Code, Cursor …) can now drive PicoForge over MCP, and the open w
   - (b) `engine.convert` in docs/04 §5;
   - (c) "Connected" status text;
   - (d) one accent element;
-  - (e) PinTarget/PinRule and `scene.patch` ops[];
-  - (f) NEW: `post_message` MCP tool (not in docs/14; proposed wording in the devlog);
-  - (g) NEW: `projectId` stands in for `variantId` until P1 variants exist.
+  - (e) `scene.patch` ops[] = committed commands (PinTarget/PinRule now taken from the docs/06 comments);
+  - (f) `post_message` MCP tool;
+  - (g) `projectId` stands in for `variantId` (both are accepted now);
+  - NEW (h) how parts leave the engine (`parts/<name>.stl` plus rows in report.json; SPEC-GAP-PARTS-01);
+  - NEW (i) P10 print spec wording (SPEC-GAP-PRINT-01/02).
 
 ## Risks noticed
-- The MCP token (`PICOFORGE_MCP_TOKEN` in `~/PicoForge/secret.env`) lets anyone holding it build on
-  this machine. The server binds to 127.0.0.1 and rejects foreign browser Origins.
-- Agent state (accepted brief, repair counters) is in memory: after a server restart the agent must
-  resubmit its brief (it gets BRIEF_REQUIRED, which tells it to).
-- 8 GB RAM: the MCP e2e runs server + engine + sandbox + Chromium (works, about 60 s including the build).
+- The MCP token in `~/PicoForge/secret.env` lets anyone holding it build on this machine. The server
+  binds to 127.0.0.1 and rejects foreign browser Origins.
+- User parameter edits share the agent build budget (6 builds per minute per project). A fast slider
+  scrub is coalesced to at most two builds.
+- 8 GB RAM: a parts build exports the union and every part mesh (about 2× meshing time).

@@ -15,6 +15,13 @@ export class StlParseError extends Error {}
 
 /** Binary STL → triangle soup in the studio frame (Y-up, part centred on x/z, resting on y = 0). */
 export function parseBinaryStl(buf: ArrayBuffer): Float32Array {
+  const out = parseBinaryStlRaw(buf);
+  centreSoups([out]);
+  return out;
+}
+
+/** Binary STL → triangle soup, Z-up (engine) turned Y-up (studio), not moved. */
+export function parseBinaryStlRaw(buf: ArrayBuffer): Float32Array {
   if (buf.byteLength < 84) throw new StlParseError("STL too short");
   const dv = new DataView(buf);
   const n = dv.getUint32(80, true);
@@ -32,20 +39,28 @@ export function parseBinaryStl(buf: ArrayBuffer): Float32Array {
       out[t * 9 + v * 3 + 2] = -y;
     }
   }
+  return out;
+}
+
+/** Move soups together so the whole set is centred on x/z and rests on y = 0 (one frame for all). */
+export function centreSoups(soups: Float32Array[]): void {
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < out.length; i += 3) {
-    for (let a = 0; a < 3; a++) {
-      min[a] = Math.min(min[a], out[i + a]);
-      max[a] = Math.max(max[a], out[i + a]);
+  for (const out of soups) {
+    for (let i = 0; i < out.length; i += 3) {
+      for (let a = 0; a < 3; a++) {
+        min[a] = Math.min(min[a], out[i + a]);
+        max[a] = Math.max(max[a], out[i + a]);
+      }
     }
   }
   const cx = (min[0] + max[0]) / 2, cz = (min[2] + max[2]) / 2, y0 = min[1];
-  for (let i = 0; i < out.length; i += 3) {
-    out[i] -= cx;
-    out[i + 1] -= y0;
-    out[i + 2] -= cz;
+  for (const out of soups) {
+    for (let i = 0; i < out.length; i += 3) {
+      out[i] -= cx;
+      out[i + 1] -= y0;
+      out[i + 2] -= cz;
+    }
   }
-  return out;
 }
 
 /** Merge identical vertices (the engine writes an unwelded soup) so normals and AO can smooth. */
@@ -162,13 +177,64 @@ export function voxelise(positions: Float32Array, indices: Uint32Array, h: numbe
   return { nx, ny, nz, h, x0, y0, z0, f };
 }
 
+/** One part's slice of the combined buffers (vertices and indices are contiguous per part). */
+export interface PartRange {
+  name: string;
+  vStart: number;
+  vCount: number;
+  iStart: number;
+  iCount: number;
+  volumeCm3: number;
+}
+
 /** STL bytes → baked buffers, same shape as the procedural head build. */
 export function bakeStl(buf: ArrayBuffer): HeadBuild {
-  const now = () => performance.now();
-  let t = now();
+  const t = performance.now();
   const { positions, indices } = weld(parseBinaryStl(buf));
   const normals = vertexNormals(positions, indices);
-  const meshMs = now() - t;
+  return bakeWelded(positions, normals, indices, performance.now() - t);
+}
+
+/**
+ * Several part STLs of one build → one set of baked buffers plus per-part ranges (docs/08 §1).
+ * All parts share one frame (they keep their places in the assembly); each part is welded on its
+ * own so parts never share vertices; AO and the contact shadow see the whole assembly.
+ */
+export function bakeParts(parts: ReadonlyArray<{ name: string; stl: ArrayBuffer }>): HeadBuild & { parts: PartRange[] } {
+  const t = performance.now();
+  const soups = parts.map((p) => parseBinaryStlRaw(p.stl));
+  centreSoups(soups);
+  const welded = soups.map((s) => weld(s));
+  const nVert = welded.reduce((a, w) => a + w.positions.length / 3, 0);
+  const nIdx = welded.reduce((a, w) => a + w.indices.length, 0);
+  const positions = new Float32Array(nVert * 3);
+  const normals = new Float32Array(nVert * 3);
+  const indices = new Uint32Array(nIdx);
+  const ranges: PartRange[] = [];
+  let v0 = 0, i0 = 0;
+  welded.forEach((w, k) => {
+    const n = vertexNormals(w.positions, w.indices);
+    positions.set(w.positions, v0 * 3);
+    normals.set(n, v0 * 3);
+    for (let i = 0; i < w.indices.length; i++) indices[i0 + i] = w.indices[i] + v0;
+    const vCount = w.positions.length / 3;
+    ranges.push({
+      name: parts[k].name,
+      vStart: v0,
+      vCount,
+      iStart: i0,
+      iCount: w.indices.length,
+      volumeCm3: meshVolumeCm3(w.positions, w.indices),
+    });
+    v0 += vCount;
+    i0 += w.indices.length;
+  });
+  return { ...bakeWelded(positions, normals, indices, performance.now() - t), parts: ranges };
+}
+
+function bakeWelded(positions: Float32Array, normals: Float32Array, indices: Uint32Array, meshMs: number): HeadBuild {
+  const now = () => performance.now();
+  let t = now();
 
   const min: [number, number, number] = [Infinity, Infinity, Infinity];
   const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];

@@ -42,6 +42,41 @@ public class HostIntegrationTests(ITestOutputHelper output)
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(6), $"cube build took {sw.ElapsedMilliseconds} ms (budget 6000)");
     }
 
+    [Fact(DisplayName = "ENG-PARTS-01 ctx.Part designs export one mesh per separate part with material and mass")]
+    public async Task ENG_PARTS_01()
+    {
+        using var eng = new EngineProcess();
+        await eng.ResultAsync("engine.hello");
+        var dir = Paths.NewRunDir("parts");
+        var rp = RunParams(Designs.Frame, dir, new JsonObject { ["plate_t"] = 2 });
+        rp["material"] = "PA12"; // the brief material: parts that name none take it
+        var r = await eng.ResultAsync("engine.run", rp);
+        Assert.True(r["ok"]!.GetValue<bool>(), r.ToJsonString());
+        var parts = r["parts"]!.AsArray();
+        Assert.Equal(5, parts.Count); // bottom, vent, bottom_vented, top, standoff
+        var display = parts.Where(p => p!["display"]!.GetValue<bool>()).Select(p => p!["name"]!.GetValue<string>()).ToArray();
+        Assert.Equal(["bottom_vented", "top", "standoff"], display);
+        foreach (var p in parts.Where(p => p!["display"]!.GetValue<bool>()))
+        {
+            var file = p!["file"]!.GetValue<string>();
+            Assert.True(File.Exists(file) && new FileInfo(file).Length > 500, $"part mesh missing: {file}");
+            Assert.True(p["stats"]!["watertight"]!.GetValue<bool>(), $"{p["name"]} not watertight");
+        }
+        var top = parts.Single(p => p!["name"]!.GetValue<string>() == "top")!;
+        Assert.Equal("CF_3K_PLATE", top["material"]!.GetValue<string>());
+        // 40 × 40 × 2 mm = 3.2 cm³ of CF at 1.55 g/cm³ ≈ 4.96 g
+        Assert.InRange(top["stats"]!["massG"]!.GetValue<double>(), 4.96 * 0.97, 4.96 * 1.03);
+        Assert.Equal(["plate_t"], top["reads"]!.AsArray().Select(x => x!.GetValue<string>()).ToArray());
+        var vented = parts.Single(p => p!["name"]!.GetValue<string>() == "bottom_vented")!;
+        Assert.Equal("subtract", vented["op"]!.GetValue<string>());
+        Assert.True(vented["stats"]!["volumeCm3"]!.GetValue<double>() < 3.2 * 0.95, "the vent hole is cut");
+        var vent = parts.Single(p => p!["name"]!.GetValue<string>() == "vent")!;
+        Assert.Null(vent["file"]);
+        Assert.Equal("PA12", vent["material"]!.GetValue<string>());
+        // the union is still exported for older clients and for whole-part checks
+        Assert.True(File.Exists(r["files"]!["stl"]!.GetValue<string>()));
+    }
+
     [Fact(DisplayName = "ENG-ISO-01 kill sandbox mid-build: host answers ping, run fails SANDBOX_CRASH")]
     public async Task ENG_ISO_01()
     {

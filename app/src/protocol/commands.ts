@@ -118,6 +118,8 @@ const ParamSet = z.object({
   t: z.literal("param.set"),
   paramId: z.string().min(1),
   expr: z.string().min(1).max(1000),
+  /** Who owns the value afterwards; the bus sets it from the actor (user/agent edits beat the brief). */
+  source: z.enum(["brief", "user", "agent", "scan", "emitter"]).optional(),
 });
 const OpAdd = z.object({
   t: z.literal("op.add"),
@@ -206,6 +208,12 @@ export const ScenePinSchema = z.object({
 export type ScenePin = z.infer<typeof ScenePinSchema>;
 
 const NodeAdd = z.object({ t: z.literal("node.add"), node: SceneNodeSchema });
+/** A build changed a part's code-owned data (its material); user-owned trs/visible stay. */
+const NodeData = z.object({
+  t: z.literal("node.data"),
+  nodeId: z.string().min(1),
+  data: z.record(z.unknown()),
+});
 /** Inverse of node.delete: the node, its subtree and their parameters come back as they were. */
 const NodeRestore = z.object({
   t: z.literal("node.restore"),
@@ -233,6 +241,7 @@ export const CommandSchema = z.discriminatedUnion("t", [
   RunStart,
   RunCancel,
   NodeAdd,
+  NodeData,
   NodeRestore,
   ParamDefine,
   ParamRemove,
@@ -245,6 +254,7 @@ export type Command = z.infer<typeof CommandSchema>;
 /** Commands only the system may dispatch (users and agents get FORBIDDEN). */
 export const SYSTEM_ONLY: ReadonlySet<Command["t"]> = new Set([
   "node.add",
+  "node.data",
   "node.restore",
   "param.define",
   "param.remove",

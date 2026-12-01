@@ -36,6 +36,7 @@ export function MainScreen() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [hoverPart, setHoverPart] = useState<string | null>(null);
   const [selectedPart, setSelectedPart] = useState<string | null>(null);
+  const [hiddenParts, setHiddenParts] = useState<ReadonlySet<string>>(new Set());
   const settings = useSettings();
   const rootRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; frac: number } | null>(null);
@@ -72,6 +73,7 @@ export function MainScreen() {
   useEffect(() => {
     setSelectedPart(null);
     setHoverPart(null);
+    setHiddenParts(new Set());
   }, [view.stlUrl]);
 
   const sel: PartSelection = {
@@ -79,6 +81,14 @@ export function MainScreen() {
     selected: selectedPart,
     onHover: setHoverPart,
     onSelect: setSelectedPart,
+    hidden: hiddenParts,
+    onToggleHidden: (id) =>
+      setHiddenParts((h) => {
+        const n = new Set(h);
+        if (n.has(id)) n.delete(id);
+        else n.add(id);
+        return n;
+      }),
   };
   const panel = (overlay: boolean) =>
     rail === "runs"
@@ -173,7 +183,7 @@ export function MainScreen() {
               </div>
               <div className="pf-tabbed-body">
                 <div className="pf-tabbed-pane" hidden={pane !== "chat"}><ChatColumn view={view} /></div>
-                <div className="pf-tabbed-pane" hidden={pane !== "viewport"}><ViewportPanel live={view.live} stlUrl={view.stlUrl} readout={view.readout} sel={sel} selectColor={settings.selectColor} /></div>
+                <div className="pf-tabbed-pane" hidden={pane !== "viewport"}><ViewportPanel live={view.live} stlUrl={view.stlUrl} parts={view.parts} readout={view.readout} sel={sel} selectColor={settings.selectColor} /></div>
               </div>
             </div>
           )
@@ -196,7 +206,7 @@ export function MainScreen() {
                   onDoubleClick={() => setChatFrac(CHAT_DEFAULT)}
                   onKeyDown={onHandleKey}
                 />
-                <ViewportPanel live={view.live} stlUrl={view.stlUrl} readout={view.readout} sel={sel} selectColor={settings.selectColor} />
+                <ViewportPanel live={view.live} stlUrl={view.stlUrl} parts={view.parts} readout={view.readout} sel={sel} selectColor={settings.selectColor} />
               </div>
             </>
           )}

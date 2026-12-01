@@ -46,6 +46,8 @@ export interface RunCtx {
   /** Root under which run folders live (`<dataDir>/runs/<runId>`). Defaults to ".". */
   dataDir?: string;
   brief?: AcceptedBrief; // set by submit_design_brief on acceptance
+  /** Evaluated scene parameters (docs/08 §3); they override the brief's values in ctx.P. */
+  sceneParams?: Record<string, number>;
   lastArtifactId?: string; // set by run_picogk on success
 }
 

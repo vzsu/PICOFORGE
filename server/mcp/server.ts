@@ -15,7 +15,7 @@ import {
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { AGENT_TOOLS, callAgentTool, type McpDeps } from "./agentTools.ts";
+import { allTools, callAgentTool, type McpDeps } from "./agentTools.ts";
 import { loadGuide } from "./guide.ts";
 import { loadApiManifest, renderApiCard } from "../harness/prompts/apiCard.ts";
 import { makeLogger } from "../log.ts";
@@ -115,7 +115,7 @@ export function createMcpServer(deps: McpDeps): Server {
   );
 
   server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: AGENT_TOOLS.map((t) => ({
+    tools: allTools().map((t) => ({
       name: t.name,
       description: t.description,
       inputSchema: t.inputSchema,

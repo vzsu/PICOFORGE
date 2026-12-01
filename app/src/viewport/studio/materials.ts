@@ -390,3 +390,31 @@ export function makePresentMaterial(): ShaderMaterial {
       }`,
   });
 }
+
+/**
+ * How a part reads by its material (docs/08 §1: each separate part shows its own material).
+ * Metals keep the brushed aluminium shader at metalness 1; carbon is a dark satin; polymers are
+ * matte and non-metallic. Colours stay quiet so the selection colour remains the loudest thing.
+ */
+export function materialLook(material: string): { color: number; metalness: number; roughness: number } {
+  switch (material.toUpperCase()) {
+    case "AL6061-T6":
+      return { color: 0xb9bdc2, metalness: 1, roughness: 0.34 };
+    case "SS316L":
+      return { color: 0x9ea3a8, metalness: 1, roughness: 0.28 };
+    case "CF_3K_PLATE":
+      return { color: 0x2c2e33, metalness: 0.35, roughness: 0.42 };
+    case "PETG":
+      return { color: 0xc9cfd6, metalness: 0, roughness: 0.38 };
+    case "PLA":
+      return { color: 0xe4dfd6, metalness: 0, roughness: 0.55 };
+    case "ABS":
+      return { color: 0xd0d0cd, metalness: 0, roughness: 0.6 };
+    case "PA12":
+      return { color: 0xe9e6df, metalness: 0, roughness: 0.85 };
+    case "RESIN":
+      return { color: 0xc7c1b4, metalness: 0, roughness: 0.3 };
+    default:
+      return { color: 0xb9bdc2, metalness: 1, roughness: 0.34 };
+  }
+}

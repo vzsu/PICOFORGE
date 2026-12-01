@@ -6,6 +6,8 @@
 import { z } from "zod";
 import { join } from "jsr:@std/path@^1.0.0";
 import { engineStatsSchema } from "../engine/client.ts";
+import type { GeometryPart } from "../domain/events.ts";
+import { wireParts } from "./geometry.ts";
 
 export interface RunFile {
   name: string;
@@ -27,6 +29,14 @@ export async function listRunFiles(dataDir: string, runId: string): Promise<RunF
     } catch { /* not there */ }
   };
   for (const name of ORDER) await add(name);
+  // docs/08 §1: each separate printable part has its own mesh.
+  try {
+    const parts: string[] = [];
+    for await (const e of Deno.readDir(join(dir, "parts"))) {
+      if (e.isFile && e.name.endsWith(".stl") && !e.name.startsWith(".")) parts.push(e.name);
+    }
+    for (const n of parts.sort()) await add(`parts/${n}`);
+  } catch { /* single-mesh design */ }
   try {
     for await (const e of Deno.readDir(join(dir, "exports"))) {
       if (e.isFile && !e.name.startsWith(".")) await add(`exports/${e.name}`);
@@ -45,6 +55,8 @@ export interface LatestPart {
   savedAt: number;
   stats: { volumeCm3: number; triangles: number; watertight: boolean; material: string | null };
   files: RunFile[];
+  /** Separate parts of that build (empty for a single-mesh design). */
+  parts: GeometryPart[];
 }
 
 async function readJson(path: string): Promise<unknown> {
@@ -89,6 +101,7 @@ export async function latestPart(
         material: material.success ? material.data.material : null,
       },
       files,
+      parts: wireParts(dataDir, report.data.parts),
     };
   }
   return null;

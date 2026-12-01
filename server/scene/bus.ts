@@ -97,6 +97,9 @@ function currentOf(state: SceneState, key: string): unknown {
 /** Fill the ids the reducer must not invent, so the stored edit replays identically. */
 function resolve(cmd: ReducibleCommand, actor: Actor): ReducibleCommand {
   if (cmd.t === "op.add" && !cmd.nodeId) return { ...cmd, nodeId: ulid() };
+  if (cmd.t === "param.set" && !cmd.source && actor.kind !== "system") {
+    return { ...cmd, source: actor.kind === "user" ? "user" : "agent" };
+  }
   if (cmd.t === "pin.add") {
     return { ...cmd, pinId: cmd.pinId ?? ulid(), owner: cmd.owner ?? actorLabel(actor) };
   }

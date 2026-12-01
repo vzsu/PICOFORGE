@@ -12,6 +12,7 @@ import {
   BufferGeometry,
   CircleGeometry,
   Color,
+  Group,
   type MeshStandardMaterial,
   Points,
   HalfFloatType,
@@ -49,6 +50,7 @@ import {
   makePresentMaterial,
   makeShadowTexture,
   makeXrayMaterial,
+  materialLook,
 } from "./studio/materials.ts";
 import { sampleSurfacePoints, syntheticVelocity } from "./studio/renderStyles.ts";
 
@@ -89,6 +91,51 @@ export interface StudioMetrics {
   points: number;
   /** Part highlight in the selection colour. */
   highlight: "none" | "hover" | "selected";
+  /** Separate part meshes on screen (0 for a single-mesh design). */
+  parts: number;
+  hoverPart: string | null;
+  selectedPart: string | null;
+  /** Exploded-view amount 0..1. */
+  explode: number;
+}
+
+/** A separate part of the build to show (docs/08 §1). */
+export interface PartInput {
+  name: string;
+  material: string;
+  stl: ArrayBuffer;
+}
+
+interface PartView {
+  name: string;
+  mesh: Mesh;
+  material: MeshStandardMaterial;
+  centre: Vector3;
+}
+
+interface PartRangeMsg {
+  name: string;
+  vStart: number;
+  vCount: number;
+  iStart: number;
+  iCount: number;
+  volumeCm3: number;
+}
+
+function partRanges(x: unknown): PartRangeMsg[] | null {
+  if (typeof x !== "object" || x === null || !("parts" in x) || !Array.isArray(x.parts)) return null;
+  const out: PartRangeMsg[] = [];
+  for (const p of x.parts) {
+    if (
+      typeof p === "object" && p !== null && "name" in p && typeof p.name === "string" &&
+      "vStart" in p && typeof p.vStart === "number" && "vCount" in p && typeof p.vCount === "number" &&
+      "iStart" in p && typeof p.iStart === "number" && "iCount" in p && typeof p.iCount === "number" &&
+      "volumeCm3" in p && typeof p.volumeCm3 === "number"
+    ) {
+      out.push({ name: p.name, vStart: p.vStart, vCount: p.vCount, iStart: p.iStart, iCount: p.iCount, volumeCm3: p.volumeCm3 });
+    }
+  }
+  return out;
 }
 
 export interface StudioCallbacks {
@@ -172,8 +219,17 @@ export class StudioEngine {
     tier: "T0", mode: "loading", firstFrameMs: null, buildMs: null, bakeTimings: null,
     triangles: 0, vertices: 0, drawCalls: 0, renderScale: 1, pixelRatio: 1, accumFrames: 0,
     interactiveFrames: 0, frameMsP50: null, frameMsP95: null, volumeCm3: null, errorCode: null,
-    renderStyle: "studio", points: 0, highlight: "none",
+    renderStyle: "studio", points: 0, highlight: "none", parts: 0, hoverPart: null, selectedPart: null,
+    explode: 0,
   };
+  /** Separate part meshes (empty for a single-mesh design, which uses `part`). */
+  private partViews: PartView[] = [];
+  private readonly partsGroup = new Group();
+  /** Materials by part name for the bake in flight. */
+  private pendingMaterials = new Map<string, string>();
+  private hoverPart: string | null = null;
+  private selectedPart: string | null = null;
+  private explode = 0;
   private renderStyle: RenderStyle = "studio";
   private studioMat: MeshStandardMaterial | null = null;
   private fieldMat: MeshStandardMaterial | null = null;
@@ -243,9 +299,84 @@ export class StudioEngine {
   /** Bake and show an engine STL (binary, Z-up, mm). Replaces the current part. */
   loadStl(stl: ArrayBuffer): void {
     if (this.disposed) return;
+    this.pendingMaterials = new Map();
     const w = new Worker(new URL("./studio/stlWorker.ts", import.meta.url), { type: "module" });
     this.attachWorker(w);
     w.postMessage({ stl }, [stl]);
+  }
+
+  /**
+   * Bake and show the separate parts of one build in their assembly positions, each in its own
+   * material's look (docs/08 §1). Replaces the current part(s).
+   */
+  loadParts(parts: PartInput[]): void {
+    if (this.disposed || parts.length === 0) return;
+    this.pendingMaterials = new Map(parts.map((p) => [p.name, p.material]));
+    const w = new Worker(new URL("./studio/stlWorker.ts", import.meta.url), { type: "module" });
+    this.attachWorker(w);
+    w.postMessage(
+      { parts: parts.map((p) => ({ name: p.name, stl: p.stl })) },
+      parts.map((p) => p.stl),
+    );
+  }
+
+  /** Hide the named parts (explorer eye button); the rest stay visible. */
+  setHiddenParts(names: ReadonlySet<string>): void {
+    for (const p of this.partViews) p.mesh.visible = !names.has(p.name);
+    this.input();
+  }
+
+  /** Names of the separate parts on screen, in build order (empty for a single mesh). */
+  get partNames(): string[] {
+    return this.partViews.map((p) => p.name);
+  }
+
+  /**
+   * Pull the parts apart along the line from the assembly centre to each part's centre.
+   * 0 = assembled, 1 = fully exploded. The baked floor shadow stays at the assembled pose.
+   */
+  setExplode(f: number, refit = true): void {
+    const before = this.explode;
+    this.explode = Math.min(1, Math.max(0, f));
+    this.metrics.explode = this.explode;
+    const c = this.partSphere.center;
+    const r = this.partSphere.radius;
+    const near = (p: PartView) => p.centre.distanceTo(c) < r * 0.08;
+    // Concentric designs (hub + blades + bore) have every centre on the middle: spread them by
+    // build order along the vertical. Otherwise a part on the middle (a stack's standoffs) stays.
+    const allNear = this.partViews.length > 1 && this.partViews.every(near);
+    const n = this.partViews.length;
+    this.partViews.forEach((p, i) => {
+      const d = allNear
+        ? new Vector3(0, (i - (n - 1) / 2) * r * 0.7, 0)
+        : near(p)
+        ? new Vector3()
+        : p.centre.clone().sub(c).multiplyScalar(1.6);
+      p.mesh.position.copy(d.multiplyScalar(this.explode));
+    });
+    // Nothing goes through the floor: raise the whole set so the lowest part rests on y = 0.
+    if (this.partViews.length > 0) {
+      const low = new Box3();
+      for (const p of this.partViews) {
+        p.mesh.updateMatrixWorld();
+        low.expandByObject(p.mesh);
+      }
+      if (low.min.y < 0) for (const p of this.partViews) p.mesh.position.y -= low.min.y;
+    }
+    // Keep every part in frame: fit the camera to the exploded bounds (direction kept).
+    if (refit && Math.abs(before - this.explode) > 1e-6) {
+      this.fitExploded(!matchMedia("(prefers-reduced-motion: reduce)").matches);
+    }
+    this.input();
+  }
+
+  private fitExploded(smooth: boolean): void {
+    if (this.partViews.length === 0) return;
+    const box = new Box3();
+    for (const p of this.partViews) box.expandByObject(p.mesh);
+    const s = box.getBoundingSphere(new Sphere());
+    s.radius *= 1.05;
+    void this.controls.fitToSphere(s, smooth);
   }
 
   /** Switch the part's look. Built lazily once per part; the studio path is untouched. */
@@ -286,12 +417,15 @@ export class StudioEngine {
     const part = this.part;
     if (!part || !this.studioMat) return;
     const s = this.renderStyle;
+    // Separate parts draw themselves in the studio look; the combined mesh serves the mock looks.
+    const multi = this.partViews.length > 0;
+    this.partsGroup.visible = multi && s === "studio";
     if (s === "points") {
       this.ensureLoadingLook(part.geometry);
     } else if (s === "cfd") {
       this.ensureFieldLook(part.geometry);
     }
-    part.visible = s !== "points";
+    part.visible = s !== "points" && !(multi && s === "studio");
     part.material = s === "cfd" && this.fieldMat ? this.fieldMat : this.studioMat;
     if (this.xray) this.xray.visible = s === "points";
     if (this.dust) this.dust.visible = s === "points";
@@ -462,17 +596,52 @@ export class StudioEngine {
       m.emissive.copy(this.selectColor);
       m.emissiveIntensity = k;
     }
+    for (const p of this.partViews) {
+      const pk = p.name === this.selectedPart ? 0.32 : p.name === this.hoverPart ? 0.16 : 0;
+      p.material.emissive.copy(this.selectColor);
+      p.material.emissiveIntensity = pk;
+    }
     this.input();
   }
 
-  /** Is the part under this point (CSS px relative to the canvas)? Bounding-sphere reject first. */
-  hitTest(x: number, y: number): boolean {
-    if (!this.part || this.disposed) return false;
+  /**
+   * Per-part highlight (docs/08 §4.1): hover wash on one part, stronger tint on the selected one.
+   * For a single-mesh design any name highlights the whole part.
+   */
+  setPartHighlight(hover: string | null, selected: string | null): void {
+    this.hoverPart = hover;
+    this.selectedPart = selected;
+    this.metrics.hoverPart = hover;
+    this.metrics.selectedPart = selected;
+    const h: "none" | "hover" | "selected" = this.partViews.length > 0
+      ? "none"
+      : selected ? "selected" : hover ? "hover" : "none";
+    this.highlight = h;
+    this.metrics.highlight = this.partViews.length > 0 ? (selected ? "selected" : hover ? "hover" : "none") : h;
+    this.applyHighlight();
+  }
+
+  /**
+   * The part under this point (CSS px relative to the canvas): its name, "result" for a
+   * single-mesh design, or null. Bounding-sphere reject first; nearest hit wins.
+   */
+  pick(x: number, y: number): string | null {
+    if (!this.part || this.disposed) return null;
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
-    if (w < 2 || h < 2) return false;
+    if (w < 2 || h < 2) return null;
     this.raycaster.setFromCamera(new Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1), this.camera);
-    if (!this.raycaster.ray.intersectsSphere(this.partSphere)) return false;
-    return this.raycaster.intersectObject(this.part, false).length > 0;
+    if (this.partViews.length > 0 && this.partsGroup.visible) {
+      const hits = this.raycaster.intersectObjects(this.partViews.map((p) => p.mesh), false);
+      const hit = hits[0]?.object;
+      return hit ? this.partViews.find((p) => p.mesh === hit)?.name ?? null : null;
+    }
+    if (!this.raycaster.ray.intersectsSphere(this.partSphere)) return null;
+    return this.raycaster.intersectObject(this.part, false).length > 0 ? "result" : null;
+  }
+
+  /** Is any part under this point (CSS px relative to the canvas)? */
+  hitTest(x: number, y: number): boolean {
+    return this.pick(x, y) !== null;
   }
 
   resize(): void {
@@ -515,6 +684,7 @@ export class StudioEngine {
     this.canvas.removeEventListener("webglcontextlost", this.onContextLost);
     this.controls.dispose();
     this.part?.geometry.dispose();
+    this.clearPartViews();
     for (const d of this.partDisposables) d.dispose();
     for (const d of this.disposables) d.dispose();
     this.accRT?.dispose();
@@ -535,14 +705,60 @@ export class StudioEngine {
 
   // ─── Build result ────────────────────────────────────────────────────────────
 
+  private clearPartViews(): void {
+    for (const p of this.partViews) {
+      this.partsGroup.remove(p.mesh);
+      p.mesh.geometry.dispose();
+      p.material.dispose();
+    }
+    this.partViews = [];
+    this.metrics.parts = 0;
+  }
+
+  /** One mesh per part over views of the combined baked buffers (no copies except rebased indices). */
+  private buildPartViews(geom: BufferGeometry, ranges: PartRangeMsg[], brush: Texture): void {
+    const pos = geom.getAttribute("position").array;
+    const nrm = geom.getAttribute("normal").array;
+    const ao = geom.getAttribute("aAo").array;
+    const curv = geom.getAttribute("aCurv").array;
+    const idx = geom.getIndex()?.array;
+    if (!(pos instanceof Float32Array) || !(nrm instanceof Float32Array) || !(ao instanceof Float32Array) ||
+      !(curv instanceof Float32Array) || !(idx instanceof Uint32Array)) return;
+    for (const r of ranges) {
+      const g = new BufferGeometry();
+      g.setAttribute("position", new BufferAttribute(pos.subarray(r.vStart * 3, (r.vStart + r.vCount) * 3), 3));
+      g.setAttribute("normal", new BufferAttribute(nrm.subarray(r.vStart * 3, (r.vStart + r.vCount) * 3), 3));
+      g.setAttribute("aAo", new BufferAttribute(ao.subarray(r.vStart, r.vStart + r.vCount), 1));
+      g.setAttribute("aCurv", new BufferAttribute(curv.subarray(r.vStart, r.vStart + r.vCount), 1));
+      const local = new Uint32Array(r.iCount);
+      for (let i = 0; i < r.iCount; i++) local[i] = idx[r.iStart + i] - r.vStart;
+      g.setIndex(new BufferAttribute(local, 1));
+      g.computeBoundingSphere();
+      g.computeBoundingBox();
+      const { material } = makeAluminium(brush);
+      const look = materialLook(this.pendingMaterials.get(r.name) ?? "");
+      material.color.setHex(look.color);
+      material.metalness = look.metalness;
+      material.roughness = look.roughness;
+      const mesh = new Mesh(g, material);
+      mesh.name = r.name;
+      this.partsGroup.add(mesh);
+      const centre = (g.boundingBox ?? new Box3()).getCenter(new Vector3());
+      this.partViews.push({ name: r.name, mesh, material, centre });
+    }
+    this.metrics.parts = this.partViews.length;
+  }
+
   private onBuilt(data: unknown): void {
     if (this.disposed) return;
     if (!isHeadBuild(data)) { this.fail("LOAD_PARSE"); return; }
+    const ranges = partRanges(data);
     // Replace any previous part (live mode loads one mesh per validated build).
     if (this.part) { this.scene.remove(this.part); this.part.geometry.dispose(); this.part = null; }
     if (this.floor) { this.scene.remove(this.floor); this.floor = null; }
     if (this.xray) { this.scene.remove(this.xray); this.xray = null; }
     if (this.dust) { this.scene.remove(this.dust); this.dust = null; }
+    this.clearPartViews();
     this.fieldMat = null;
     this.studioMat = null;
     for (const d of this.partDisposables) d.dispose();
@@ -563,6 +779,8 @@ export class StudioEngine {
     this.studioMat = material;
     this.part = new Mesh(geom, material);
     this.scene.add(this.part);
+    if (!this.partsGroup.parent) this.scene.add(this.partsGroup);
+    if (ranges && ranges.length > 0) this.buildPartViews(geom, ranges, brush);
 
     const box = geom.boundingBox ?? new Box3();
     box.getBoundingSphere(this.partSphere);
@@ -593,8 +811,10 @@ export class StudioEngine {
     this.metrics.vertices = data.positions.length / 3;
     this.metrics.volumeCm3 = data.volumeCm3;
     this.applyStyle(); // a style chosen before the part arrived applies now
+    this.setExplode(this.explode, false); // keep the exploded view across rebuilds
     this.applyHighlight(); // keep hover/selection tint across rebuilds
     this.setView("home", false);
+    if (this.explode > 0) this.fitExploded(false); // a rebuild keeps the exploded parts in frame
     this.cb.onPart?.({ volumeCm3: data.volumeCm3, triangles: this.metrics.triangles, bakeMs: data.totalMs });
   }
 

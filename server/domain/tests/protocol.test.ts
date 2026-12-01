@@ -60,6 +60,7 @@ export const COMMANDS: Command[] = [
   { t: "run.start", variantId: "v1", mode: "std", prompt: "make it lighter" },
   { t: "run.cancel", runId: "all" },
   { t: "node.add", node },
+  { t: "node.data", nodeId: "n1", data: { material: "CF_3K_PLATE" } },
   { t: "node.restore", nodes: [node], params: [param], pins: [] },
   { t: "param.define", param },
   { t: "param.remove", paramId: "p1" },

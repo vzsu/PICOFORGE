@@ -6,6 +6,7 @@ import { z } from "zod";
 import { makeLogger } from "../log.ts";
 import { broadcast, broadcastAll, handleWsUpgrade, resolveCapture, wsHub } from "./ws.ts";
 import { handleMcpRequest } from "../mcp/server.ts";
+import { rebuildLatest } from "../mcp/agentTools.ts";
 import { serveFile } from "./staticFiles.ts";
 import { serveStatic } from "npm:hono@^4/deno";
 import {
@@ -134,6 +135,37 @@ export function buildRouter(supervisor?: EngineSupervisor): Hono {
     const project = projectCreate(parsed.data.name, parsed.data.settings ?? {});
     return c.json({ project }, 201);
   });
+
+  // ── Rebuilds after scene edits (docs/04 §3 step 5), coalesced per project ──
+  // A slider dragged through ten values builds at most twice: the one running and the latest.
+  const rebuilds = new Map<string, { running: boolean; again: boolean }>();
+  const requestRebuild = (projectId: string) => {
+    const st = rebuilds.get(projectId) ?? { running: false, again: false };
+    rebuilds.set(projectId, st);
+    if (st.running) {
+      st.again = true;
+      return;
+    }
+    st.running = true;
+    const loop = async () => {
+      do {
+        st.again = false;
+        const r = await rebuildLatest(projectId, {
+          ...(supervisor?.client ? { engine: supervisor.client } : {}),
+          hub: wsHub,
+          dataDir: getConfig().DATA_DIR,
+          emit: broadcast,
+          emitAll: broadcastAll,
+        }, "studio");
+        if (r.isError) log.warn("rebuild after edit did not build", { projectId });
+      } while (st.again);
+      st.running = false;
+    };
+    loop().catch((e) => {
+      st.running = false;
+      log.error("rebuild failed", { projectId, error: String(e) });
+    });
+  };
 
   // ── Scene (docs/04 §3, docs/14 get_scene) ─────────────────────────────────
   app.get("/api/projects/:id/variants", (c) => {
@@ -393,6 +425,9 @@ public class Design {
               attempt: 1,
             });
           }
+        } else if (e.t === "rebuild") {
+          const v = variantGet(e.variantId);
+          if (v) requestRebuild(v.projectId);
         } else log.info("scene effect queued", { effect: e.t });
       }
     };

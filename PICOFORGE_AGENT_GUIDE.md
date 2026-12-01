@@ -75,6 +75,11 @@ After adding the server, reload MCP servers so the tools appear.
 | `capture_viewport` | `projectId`, `view` (`iso` / `front` / `top` / `right` / `current`) | Returns a PNG of the part from the open window, so you can see what you built. |
 | `export_artifact` | `projectId`, `format` (`stl` / `3mf` / `glb`) | Exports the last successful part; returns a file URL. |
 | `get_run` | `runId` | State and error of a build run. |
+| `get_scene` | `projectId` or `variantId` | The design's parts (name, material, transform, visible), parameters (expr, value, unit, source) and `rev`. |
+| `set_param` | `projectId`, `name`, `expr`, `baseRev?`, `rebuild?` | Sets a parameter to a number or an expression; the last design rebuilds with it (default). Your value then beats the brief's. |
+| `transform_part` | `projectId`, `node`, `trs`, `baseRev?` | Moves, rotates or scales a part in the assembly. |
+| `add_op` | `projectId`, `op` (`union` / `subtract` / `intersect`), `inputs[]`, `name?` | Combines parts with a boolean; returns the new node. |
+| `fork_variant` | `projectId`, `name` | Copies the scene into a new variant to try an alternative. |
 
 Resources: `picoforge://guide` (this file), `picoforge://api/picogk-card` (exact PicoGK signatures you
 may use), `picoforge://api/kit-card` (PicoForge.Kit helpers). Prompt: `forge_engineer {goal}`.
@@ -88,6 +93,9 @@ may use), `picoforge://api/kit-card` (PicoForge.Kit helpers). Prompt: `forge_eng
 | `RUN_BUSY` | A build is running in this project | Wait, then `get_run` |
 | `NO_PART` | Nothing built yet | `run_picogk` first |
 | `NEEDS_DECISION` | A repair or build budget is spent; `options[]` attached | Stop and ask the human, quoting the options |
+| `STALE_REV` | Someone edited the same part or parameter after your `baseRev`; `current` attached | `get_scene`, then retry with the new `rev` |
+| `DANGLING_REF` | The part is used by an op | Remove or remap that op first |
+| `PARAM_SYNTAX`, `PARAM_UNKNOWN`, `PARAM_CYCLE`, `PARAM_RANGE` | `set_param` expression is invalid, reads an unknown name, loops, or leaves its range | Fix the expression; the message names the parameter |
 | `CONTRACT_VIOLATION`, `COMPILE_ERROR`, `UNKNOWN_SYMBOL`, `BANNED_API` | Code rejected before running | Follow `repairHint` and the diagnostics (line and column) |
 | `RUNTIME_ERROR`, `TIMEOUT`, `OOM` | Build crashed or ran out of budget | Guard inputs; coarsen `voxel_size_mm`; fewer booleans |
 | `EMPTY_GEOMETRY`, `NOT_WATERTIGHT`, `ENVELOPE_EXCEEDED`, `BELOW_MIN_WALL` | Built, but the geometry check failed | Fix using the measured and required numbers in the payload |
@@ -515,6 +523,97 @@ public static class Design
 RPM for less noise; a rounded tip, done by blending the chord to the minimum printable width over the
 last 10 % of span; ducted (add a `Kit.voxTube` ring with tip clearance ≥ 0.5 mm).
 
+### Example 5: 3-inch FPV frame stack as separate parts (generic, multi-material)
+
+Two carbon plates and four aluminium standoffs: three printable/machinable parts, each with its own
+material and mass. Plate holes are cut inside each part's function, so `plate_t`, `hole_d` and the
+spacings drive only the parts that read them.
+
+<!-- example: stack -->
+```json
+{
+  "title": "3-inch FPV frame stack: 2 CF plates + 4 Al standoffs",
+  "category": "generic",
+  "requirements": ["70 mm square plates, rounded corners", "2.5 mm 3K carbon plates", "20 mm stack height", "M3 standoffs on a 60 mm square", "30.5 mm flight-controller mount on the bottom plate", "battery-strap window in the top plate"],
+  "parameters": [
+    {"name": "plate_size", "value": 70, "unit": "mm", "rationale": "fits 3-inch props on separate arms"},
+    {"name": "corner_r", "value": 6, "unit": "mm", "rationale": "no sharp corners on carbon"},
+    {"name": "plate_t", "value": 2.5, "unit": "mm", "rationale": "usual 3-inch bottom plate; the wall probe must read ≥ 1.5 mm"},
+    {"name": "stack_h", "value": 20, "unit": "mm", "rationale": "room for a 20x20 stack"},
+    {"name": "standoff_spacing", "value": 60, "unit": "mm", "rationale": "corners, 5 mm from the edges"},
+    {"name": "standoff_d", "value": 5, "unit": "mm", "rationale": "M3 standoff outer diameter"},
+    {"name": "hole_d", "value": 3.2, "unit": "mm", "rationale": "M3 clearance"},
+    {"name": "fc_spacing", "value": 30.5, "unit": "mm", "rationale": "standard 30.5 mm FC pattern"},
+    {"name": "top_window_d", "value": 22, "unit": "mm", "rationale": "battery strap and wiring"}
+  ],
+  "physics_checks": [
+    {"name": "wall_thickness_min", "formula": "plate_t vs CF_3K_PLATE minimum", "computed": 2.5, "limit": 1.5, "pass": true}
+  ],
+  "envelope_mm": {"x": 70, "y": 70, "z": 25},
+  "voxel_size_mm": 0.25,
+  "material": "CF_3K_PLATE",
+  "assumptions": ["standoffs are aluminium, threads tapped after machining", "plates are CNC-cut from 2.5 mm 3K sheet"],
+  "risks": ["edge distance of the corner holes is 5 mm: keep it ≥ 1.5 x hole_d"]
+}
+```
+
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using PicoGK;
+using PicoForge.Kit;
+
+public static class Design
+{
+    public static Voxels voxBuild(Ctx ctx)
+    {
+        ctx.Part("bottom_plate", () => voxPlate(ctx, 0f, true));
+        ctx.Part("top_plate", () => voxPlate(ctx, ctx.P("plate_t") + ctx.P("stack_h"), false));
+        ctx.Part("standoffs", () => voxStandoffs(ctx), "Al6061-T6");
+        ctx.Log("stack: 2 CF plates + 4 Al standoffs");
+        return ctx.UnionOfParts();
+    }
+
+    private static Vector2[] Corners(float fHalf) =>
+        new[] { new Vector2(fHalf, fHalf), new Vector2(-fHalf, fHalf), new Vector2(fHalf, -fHalf), new Vector2(-fHalf, -fHalf) };
+
+    private static Voxels voxPlate(Ctx ctx, float fZ0, bool bBottom)
+    {
+        float fT = ctx.P("plate_t");
+        float fHoleR = ctx.P("hole_d") / 2f;
+        Voxels vox = Kit.voxExtrudeZ(ctx, Kit.aRoundedRect(ctx.P("plate_size"), ctx.P("plate_size"), ctx.P("corner_r")), fZ0, fZ0 + fT);
+        var cuts = new List<Voxels>();
+        foreach (Vector2 v in Corners(ctx.P("standoff_spacing") / 2f))
+            cuts.Add(Kit.voxCylinder(ctx, new Vector3(v.X, v.Y, fZ0 - 1f), new Vector3(v.X, v.Y, fZ0 + fT + 1f), fHoleR));
+        if (bBottom)
+        {
+            foreach (Vector2 v in Corners(ctx.P("fc_spacing") / 2f))
+                cuts.Add(Kit.voxCylinder(ctx, new Vector3(v.X, v.Y, fZ0 - 1f), new Vector3(v.X, v.Y, fZ0 + fT + 1f), fHoleR));
+        }
+        else
+        {
+            cuts.Add(Kit.voxCylinder(ctx, new Vector3(0f, 0f, fZ0 - 1f), new Vector3(0f, 0f, fZ0 + fT + 1f), ctx.P("top_window_d") / 2f));
+        }
+        vox.BoolSubtractAll(cuts);
+        return vox;
+    }
+
+    private static Voxels voxStandoffs(Ctx ctx)
+    {
+        float fZ0 = ctx.P("plate_t");
+        float fZ1 = fZ0 + ctx.P("stack_h");
+        float fR = ctx.P("standoff_d") / 2f;
+        var legs = new List<Voxels>();
+        foreach (Vector2 v in Corners(ctx.P("standoff_spacing") / 2f))
+            legs.Add(Kit.voxCylinder(ctx, new Vector3(v.X, v.Y, fZ0), new Vector3(v.X, v.Y, fZ1), fR));
+        Voxels vox = legs[0];
+        vox.BoolAddAll(legs.GetRange(1, legs.Count - 1));
+        return vox;
+    }
+}
+```
+
 ## 9b. Large and complex parts (engines, car bodies, frames)
 
 - **Envelope:** at most 400 × 400 × 400 mm. A real car or engine becomes a **scale model**. Put the
@@ -556,6 +655,41 @@ last 10 % of span; ducted (add a `Kit.voxTube` ring with tip clearance ≥ 0.5 m
   from the front-right-top. Put the part's "front" toward −Y so the views read naturally.
 - **Time limit:** a build is killed after the run timeout. If you get `TIMEOUT`, coarsen the voxel
   size first, then cut feature counts.
+
+## 9c. Separate parts and assemblies (`ctx.Part`, `ctx.Op`)
+
+Real products are assemblies: plates, arms, standoffs, a block and its heads, a body and its
+wheels. Register each one as a named part and PicoForge treats it as a separate printable part.
+
+```csharp
+ctx.Part("bottom_plate", () => voxPlate(ctx, 0f));                 // brief material
+ctx.Part("standoffs", () => voxStandoffs(ctx), "Al6061-T6");      // its own material
+ctx.Part("vent", () => Kit.voxCylinder(ctx, a, b, 6f));
+ctx.Op("bottom_vented", BoolOp.Subtract, "bottom_plate", "vent"); // cut; inputs stop being parts
+return ctx.UnionOfParts();                                        // what voxBuild returns
+```
+
+- **What the human sees:** every part that no `ctx.Op` consumes gets its own mesh, its own colour
+  for its material, its own mass (volume × that material's density), hover and selection. The
+  explorer lists the parts, and each part's STL is a separate download. `bottom_vented` above is
+  one part; `bottom_plate` and `vent` are its inputs and are not printed on their own.
+- **Names:** a letter, then letters, digits or `_`, unique, at most 64 parts. Use names a
+  machinist would use: `bottom_plate`, `arm_fl`, `cylinder_head_left`, `wheel_rr`.
+- **Materials:** the third argument is a material name from section 5 (`"PETG"`, `"PA12"`,
+  `"Al6061-T6"`, `"CF_3K_PLATE"`, ...). Leave it out for the brief's material. An op takes its
+  first input's material.
+- **Read parameters inside the part's function.** `ctx.Part` records which parameters the function
+  read. When the human edits one (or you call `set_param`), only the parts that read it are
+  marked for rebuild. A value read outside the function (`float t = ctx.P("t");` above the
+  `ctx.Part` call) is not recorded.
+- **Return:** `voxBuild` must still return one `Voxels`. For an assembly return
+  `ctx.UnionOfParts()`; the whole-part checks (watertight, envelope, wall) run on it.
+- **Assembly clearance:** separate parts that should not fuse when printed together need a gap of
+  at least 2 voxels between them. Parts that touch (a standoff on a plate) are fine as separate
+  parts: they are exported as separate meshes.
+- **After the build:** `get_scene` lists the parts and parameters. `set_param` changes a value and
+  rebuilds; the human's own edits in the window go through the same path, and they win over the
+  brief's numbers on the next build.
 
 ## 10. Repairing a failed build
 

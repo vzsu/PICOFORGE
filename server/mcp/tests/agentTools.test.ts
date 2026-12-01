@@ -144,6 +144,7 @@ Deno.test("MCP-03 request → brief → build: brief card, run states, geometry.
   assertEquals(out.ok, true);
   assertEquals(c.engine.runs[0].params?.blade_count, 3); // brief parameters reach ctx.P
   assertEquals(c.engine.runs[0].voxelMm, 0.25);
+  assertEquals(c.engine.runs[0].material, ex.brief.material); // ctx.oMat is the brief material
 
   const types = c.frames.filter((f) => f.to !== "*").map((f) => f.frame.type);
   // brief and geometry are stored for history but have no chat text: the card and viewport show them

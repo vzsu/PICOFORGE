@@ -104,6 +104,27 @@ internal sealed class EngineProcess : IDisposable
 
 internal static class Designs
 {
+    /// <summary>A two-plate frame: plates and standoffs are separate parts; one plate is vented by an op.</summary>
+    public const string Frame = """
+        using System.Numerics;
+        using PicoGK;
+        using PicoForge.Kit;
+
+        public static class Design
+        {
+            public static Voxels voxBuild(Ctx ctx)
+            {
+                float t = ctx.P("plate_t");
+                ctx.Part("bottom", () => Kit.voxBox(ctx, Vector3.Zero, new Vector3(40, 40, t)), "CF_3K_PLATE");
+                ctx.Part("vent", () => Kit.voxCylinder(ctx, new Vector3(20, 20, -1), new Vector3(20, 20, t + 1), 6f));
+                ctx.Op("bottom_vented", BoolOp.Subtract, "bottom", "vent");
+                ctx.Part("top", () => Kit.voxBox(ctx, new Vector3(0, 0, 25), new Vector3(40, 40, 25 + ctx.P("plate_t"))), "CF_3K_PLATE");
+                ctx.Part("standoff", () => Kit.voxCylinder(ctx, new Vector3(5, 5, t), new Vector3(5, 5, 25), 2.5f), "Al6061-T6");
+                return ctx.UnionOfParts();
+            }
+        }
+        """;
+
     public const string Cube = """
         using System.Numerics;
         using PicoGK;

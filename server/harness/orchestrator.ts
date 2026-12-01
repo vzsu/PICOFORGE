@@ -89,6 +89,8 @@ export interface OrchestratorCallbacks {
     artifactId: string,
     stats: unknown,
     files?: Record<string, string | null>,
+    /** ctx.Part / ctx.Op rows (engine shape); absent for single-mesh designs. */
+    parts?: unknown,
   ) => void;
   /** An accepted design brief (the validated submit_design_brief input), for the brief card. */
   onBrief?: (runId: string, brief: unknown) => void;
@@ -369,6 +371,7 @@ export async function driveRun(
             build.data.artifactId,
             build.data.stats,
             build.data.files,
+            build.data.parts,
           );
           resultText = JSON.stringify(value);
         } else {

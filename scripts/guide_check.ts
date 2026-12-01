@@ -76,6 +76,8 @@ for (const ex of parseExamples(await loadGuide())) {
     }, ` +
       `${s.triangles} tris, watertight ${s.watertight}, min wall ${s.minWallProbeMm} mm, ${ms} ms`,
   );
+  const parts = Array.isArray(built.parts) ? built.parts : [];
+  for (const p of parts) console.log(`    part ${JSON.stringify(p)}`);
 }
 await supervisor.stop();
 console.log(failed ? `\n${failed} example(s) failed` : "\nall guide examples build");

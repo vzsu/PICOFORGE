@@ -25,6 +25,8 @@ internal sealed class JobSpec
     public IReadOnlyList<string> Exports { get; init; } = ["stl"];
     public string OutDir { get; init; } = "";
     public float TimeLimitS { get; init; } = 120f;
+    /// <summary>Brief material name; null keeps the Kit default (PETG).</summary>
+    public string? Material { get; init; }
     // inspect / convert
     public string? Target { get; init; }
     public IReadOnlyList<JsonElement> Ops { get; init; } = [];
@@ -119,9 +121,18 @@ internal static class Runner
         Library.RegisterGlobalLibrary(lib);
         try
         {
+            Material? mat;
+            try
+            {
+                mat = string.IsNullOrEmpty(job.Material) ? null : Material.FromName(job.Material);
+            }
+            catch (ArgumentException e)
+            {
+                throw new SandboxFailure("INVALID_PARAMS", e.Message, e);
+            }
             var ctx = new Ctx(voxelMm, job.Params, log,
                 p => log($"[progress] {p.ToString("F3", CultureInfo.InvariantCulture)}"),
-                timeLimitS: job.TimeLimitS, runId: job.RunId);
+                material: mat, timeLimitS: job.TimeLimitS, runId: job.RunId);
 
             var swBuild = Stopwatch.StartNew();
             Voxels? result;
@@ -171,6 +182,7 @@ internal static class Runner
                         break;
                 }
             }
+            var partReports = ExportParts(ctx, job, result);
             swExport.Stop();
             result.Dispose();
 
@@ -178,6 +190,7 @@ internal static class Runner
             {
                 stats,
                 files,
+                parts = partReports,
                 timings = new
                 {
                     buildMs = swBuild.ElapsedMilliseconds,
@@ -195,6 +208,57 @@ internal static class Runner
         {
             Library.UnregisterGlobalLibrary();
         }
+    }
+
+    /// <summary>
+    /// One mesh per separate printable part (ctx.Part not consumed by a ctx.Op) under parts/, plus a row
+    /// per registered part for the scene (docs/08 §1). Mass uses each part's own material density.
+    /// </summary>
+    private static List<object> ExportParts(Ctx ctx, JobSpec job, Voxels result)
+    {
+        var rows = new List<object>();
+        if (ctx.Parts.Count == 0) return rows;
+        var display = new HashSet<string>(ctx.DisplayParts().Select(p => p.Name), StringComparer.Ordinal);
+        bool stl = job.Exports.Contains("stl");
+        if (stl) Directory.CreateDirectory(Path.Combine(job.OutDir, "parts"));
+        foreach (var p in ctx.Parts)
+        {
+            object? stats = null;
+            string? file = null;
+            if (stl && display.Contains(p.Name))
+            {
+                p.Vox.CalculateProperties(out _, out BBox3 bbox);
+                using var mesh = p.Vox.mshAsMesh();
+                var s = Stats.OfMesh(mesh);
+                file = Path.Combine(job.OutDir, "parts", p.Name + ".stl");
+                mesh.SaveToStlFile(file);
+                stats = new
+                {
+                    volumeCm3 = s.VolumeCm3,
+                    massG = Math.Round(s.VolumeCm3 * p.Material.DensityGcm3, 2),
+                    bboxMin = new[] { bbox.vecMin.X, bbox.vecMin.Y, bbox.vecMin.Z },
+                    bboxMax = new[] { bbox.vecMax.X, bbox.vecMax.Y, bbox.vecMax.Z },
+                    triangles = s.Triangles,
+                    watertight = s.Watertight,
+                };
+            }
+            rows.Add(new
+            {
+                name = p.Name,
+                kind = p.Kind,
+                material = p.Material.Name,
+                reads = p.Reads,
+                op = p.Op switch { BoolOp.Union => "union", BoolOp.Subtract => "subtract", BoolOp.Intersect => "intersect", _ => null },
+                inputs = p.Inputs,
+                display = display.Contains(p.Name),
+                file,
+                stats,
+            });
+        }
+        // The design may return one of the registered parts as its result; never dispose that twice.
+        foreach (var p in ctx.Parts)
+            if (!ReferenceEquals(p.Vox, result)) p.Vox.Dispose();
+        return rows;
     }
 
     /// <summary>Loads an exported part: .vdb (exact voxels) or .stl (re-voxelised at the job voxel size).</summary>

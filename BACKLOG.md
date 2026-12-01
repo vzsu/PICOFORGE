@@ -47,9 +47,10 @@ Format: `- [ ] P<phase> · <item> · tests: <IDs> · spec: docs/NN §x`. Top unb
 - [x] P2 · (✓ 2026-12-01, Pratt parser, no eval) Expression engine; param.set re-evaluates dependents · tests: CAD-EXPR-01..10, BUS-PARAM-01
 - [x] P2 · (✓ 2026-12-01) Edits log, undo/redo (groups), snapshots every 50 edits, replay · tests: DATA-UNDO-01/02, DATA-SNAP-01, DATA-AUTOSAVE-01, CAD-DANGLING-01
 - [ ] P2 · Autosave drills: slider scrub = one edit; kill between ack and next command · tests: DATA-AUTOSAVE-02/03
-- [ ] P2 · Brief parameters become scene params (source brief); builds register parts as scene nodes; rebuild effect re-runs the build · spec: docs/08 §1, §3
-- [ ] P2 · Agent tools get_scene / set_param / transform_part / add_op / fork_variant over the bus · spec: docs/14 §3
-- [ ] P2 · Kit `ctx.Part` / `ctx.Op` / per-part cache · tests: CAD-BOOL-*, DATA-CACHE-*
+- [x] P2 · (✓ 2026-12-01) Brief parameters become scene params; builds register parts as scene nodes (system actor, one undo step); param edits rebuild only the parts that read them (coalesced) · tests: SCENE-SYNC-01/02, UI-FLOW-parts
+- [x] P2 · (✓ 2026-12-01) Agent tools get_scene / set_param / transform_part / add_op / fork_variant over the bus · tests: GUIDE-02, UI-FLOW-parts
+- [x] P2 · (✓ 2026-12-01) Kit `ctx.Part` / `ctx.Op`; one mesh per printable part with material, mass, reads · tests: CAD-PART-01..04, CAD-BOOL-01..03, ENG-PARTS-01
+- [ ] P2 · Per-part cache keyed by (codeHash, part, params it read) · tests: DATA-CACHE-*
 - [ ] P2 · Emitter + user region + code panel · tests: CAD-EQUIV-01, CAD-REGION-01
 
 ## P3 · Progressive preview
@@ -75,10 +76,12 @@ Format: `- [ ] P<phase> · <item> · tests: <IDs> · spec: docs/NN §x`. Top unb
 - [x] P2 · (✓ 2026-11-28) Saved design files per build + restore on open · tests: SAVE-RUN-01, SAVE-OPEN-01
 - [x] P4 · (✓ 2026-11-28) Part hover/selection in `--select` colour, explorer ↔ viewport sync · tests: UI-FLOW-studio-controls
 - [ ] P4 · Settings sections still missing: General, Hardware, Rendering, Capture, Modes and budgets, Storage, Shortcuts · spec: docs/02 §6
-- [ ] P4 · Inspector sheet for the selected part (parameters, material, code) · spec: docs/02 §1
-- [ ] P2 · Per-part selection (needs ctx.Part registration; P0 builds one mesh) · spec: docs/08
+- [ ] P4 · Inspector sheet for the selected part (parameters editable as expressions via WS `cmd param.set`, material, code); brief card should show scene values · spec: docs/02 §1, docs/08 §3
+- [x] P2 · (✓ 2026-12-01) Per-part meshes, material looks, hover/select/hide per part, explode slider · tests: UI-FLOW-parts
+- [ ] P2 · Viewport applies part trs (part.transform) and the gizmo (docs/08 §4.2) · tests: CAD-XFORM-01
 - [ ] P5 · Big meshes: BVH for hover raycast; AO budget/decimation for > 1 M triangles (V8: 24 s bake, AO 18 s) · spec: docs/10
-- [ ] P5 · Min-wall probe insensitive on large parts (reported 36 mm on 1–2.6 mm skins) · spec: docs/13 §7
+- [ ] P5 · Min-wall probe insensitive on large parts (reported 36 mm on 1–2.6 mm skins) and ~25 % low on thin slabs (1.49 mm on a 2.0 mm CF plate, 2026-12-01) · spec: docs/13 §7
+- [ ] P2 · Min-wall check per part against each part's own material (today: the union against the brief material)
 - [ ] P6 · Kit 2D/sheet helpers (polygon union, slots, `voxPlate`) and a `plate` brief category (SPEC-GAP) · from Claude Code feedback
 - [ ] P6 · Section inspect returns an image; `Kit.voxOrientedBox` · from Claude Code feedback
 

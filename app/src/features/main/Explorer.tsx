@@ -11,7 +11,12 @@ export interface PartSelection {
   selected: string | null;
   onHover: (id: string | null) => void;
   onSelect: (id: string | null) => void;
+  /** Parts hidden with the eye button (viewport and explorer agree). */
+  hidden?: ReadonlySet<string>;
+  onToggleHidden?: (id: string) => void;
 }
+
+const fmtMass = (g: number) => (g >= 1000 ? `${(g / 1000).toFixed(2)} kg` : `${g.toFixed(g < 10 ? 1 : 0)} g`);
 
 const fmtBytes = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
@@ -22,7 +27,6 @@ function LiveExplorer({ view, overlay, sel, files }: {
   sel?: PartSelection;
   files: Array<{ name: string; url: string; bytes: number }>;
 }) {
-  const [hidden, setHidden] = useState<Record<string, boolean>>({});
   const others = view.projects.filter((p) => p.id !== view.projectId);
   return (
     <aside className={`pf-explorer${overlay ? " is-overlay" : ""}`} data-testid="explorer" data-mode="live" aria-label="Explorer">
@@ -67,7 +71,7 @@ function LiveExplorer({ view, overlay, sel, files }: {
       <ul className="pf-group">
         {view.parts.length === 0 && <li className="pf-empty" data-testid="parts-empty">No parts yet</li>}
         {view.parts.map((p) => {
-          const visible = !hidden[p.id];
+          const visible = !sel?.hidden?.has(p.id);
           const state = sel?.selected === p.id ? " is-picked" : sel?.hover === p.id ? " is-hovered" : "";
           return (
             <li
@@ -83,13 +87,19 @@ function LiveExplorer({ view, overlay, sel, files }: {
                 onClick={() => sel?.onSelect(sel.selected === p.id ? null : p.id)}
               >
                 <span className={`pf-row-text${visible ? "" : " pf-muted"}`}>{p.name}</span>
+                {p.material && (
+                  <span className="pf-part-meta readout pf-muted" data-testid={`part-meta-${p.id}`}>
+                    {p.material}
+                    {p.massG !== null && p.massG !== undefined ? ` · ${fmtMass(p.massG)}` : ""}
+                  </span>
+                )}
               </button>
               <button
                 className="pf-eye"
                 data-testid={`part-eye-${p.id}`}
                 aria-pressed={visible}
                 aria-label={`${visible ? "Hide" : "Show"} ${p.name}`}
-                onClick={() => setHidden((h) => ({ ...h, [p.id]: visible }))}
+                onClick={() => sel?.onToggleHidden?.(p.id)}
               >
                 <Icon name={visible ? "eye" : "eyeOff"} size={16} />
               </button>

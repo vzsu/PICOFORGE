@@ -4,7 +4,7 @@
 import { assert, assertEquals } from "jsr:@std/assert@^1.0.0";
 import { loadGuide, parseExamples } from "../guide.ts";
 import { TOOL_MAP } from "../../harness/tools/index.ts";
-import { AGENT_TOOLS } from "../agentTools.ts";
+import { allTools } from "../agentTools.ts";
 import type { RunCtx } from "../../harness/tools/_base.ts";
 
 const ctx = (): RunCtx => ({
@@ -16,7 +16,7 @@ const ctx = (): RunCtx => ({
 
 Deno.test("GUIDE-01 every example: brief accepted, contract lint passes, ctx.P names are brief parameters", async () => {
   const examples = parseExamples(await loadGuide());
-  assertEquals(examples.map((e) => e.name), ["plate", "lattice", "gyroid", "prop3"]);
+  assertEquals(examples.map((e) => e.name), ["plate", "lattice", "gyroid", "prop3", "stack"]);
   for (const ex of examples) {
     const c = ctx();
     const b = await TOOL_MAP.submit_design_brief.execute(ex.brief, c);
@@ -40,7 +40,7 @@ Deno.test("GUIDE-01 every example: brief accepted, contract lint passes, ctx.P n
 
 Deno.test("GUIDE-02 the guide documents every MCP tool", async () => {
   const guide = await loadGuide();
-  for (const t of AGENT_TOOLS) {
+  for (const t of allTools()) {
     assert(guide.includes(`\`${t.name}\``), `guide does not mention ${t.name}`);
   }
 });

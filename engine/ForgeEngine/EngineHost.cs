@@ -142,6 +142,8 @@ internal sealed class EngineHost : IDisposable
         var runId = Str(p, "runId") ?? Guid.NewGuid().ToString("N");
         var outDir = Str(p, "outDir") ?? throw new RpcException("INVALID_PARAMS", "engine.run requires 'outDir'");
         var parameters = ParseParams(p["params"]);
+        // The brief material: ctx.oMat and the default material of every ctx.Part (docs/08 §1).
+        var material = Str(p, "material");
         float? voxelMm = Num(p, "voxelMm") is { } vm ? (float)vm
                        : parameters.TryGetValue("voxel_size_mm", out var vs) ? (float)vs : null;
         var limitsNode = p["limits"] as JsonObject;
@@ -176,12 +178,13 @@ internal sealed class EngineHost : IDisposable
         Directory.CreateDirectory(outDir);
         foreach (var stale in new[] { "report.json", "error.json", "part.stl", "part.vdb" })
             File.Delete(Path.Combine(outDir, stale));
+        if (Directory.Exists(Path.Combine(outDir, "parts"))) Directory.Delete(Path.Combine(outDir, "parts"), recursive: true);
         var dllPath = Path.Combine(outDir, "design.dll");
         await File.WriteAllBytesAsync(dllPath, dll.ToArray()).ConfigureAwait(false);
         var jobPath = Path.Combine(outDir, "job.json");
         await File.WriteAllTextAsync(jobPath, JsonSerializer.Serialize(new
         {
-            kind = "build", runId, dllPath, @params = parameters, voxelMm, exports, outDir, timeLimitS = limits.TimeoutS,
+            kind = "build", runId, dllPath, @params = parameters, voxelMm, exports, outDir, timeLimitS = limits.TimeoutS, material,
         }, WriteOpts)).ConfigureAwait(false);
 
         var sr = await RunSandboxAsync(runId, jobPath, limits).ConfigureAwait(false);
@@ -215,6 +218,8 @@ internal sealed class EngineHost : IDisposable
                 ["vdb"] = FileOrNull("part.vdb"),
                 ["report"] = reportPath,
             },
+            // docs/08 §1: one row per ctx.Part / ctx.Op; display rows carry a mesh file and stats.
+            parts = report["parts"]?.DeepClone(),
             log = sr.Log.TakeLast(15).ToArray(),
             timings,
             sandboxTimings = report["timings"]?.DeepClone(),

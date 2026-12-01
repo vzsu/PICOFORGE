@@ -10,14 +10,16 @@
 import { z } from "zod";
 import { TOOL_MAP } from "../harness/tools/index.ts";
 import type { AcceptedBrief, RunCtx, WsHub } from "../harness/tools/_base.ts";
-import { type EngineApi, engineErrorSchema, engineStatsSchema } from "../engine/client.ts";
+import { type EngineApi, engineErrorSchema } from "../engine/client.ts";
 import type { ServerFrame } from "../domain/events.ts";
 import { projectCreate, projectGet, projectList, projectUpdate } from "../db/repo/projects.ts";
 import { conversationCreate, conversationList } from "../db/repo/conversations.ts";
 import { type ContentBlock, messageCreate } from "../db/repo/messages.ts";
 import { runCreate, runGet, runListForConversation, runUpdateState } from "../db/repo/runs.ts";
 import { join } from "jsr:@std/path@^1.0.0";
-import { fileUrl } from "../http/chatRun.ts";
+import { geometryReadyFrame } from "../http/geometry.ts";
+import { sceneParamValues, syncBuild } from "../scene/sync.ts";
+import { SCENE_TOOLS } from "./sceneTools.ts";
 import { buildRepairHint, isBudgetExhausted } from "../harness/prompts/repair.ts";
 import { makeLogger } from "../log.ts";
 
@@ -212,6 +214,7 @@ function ctxFor(ws: Workspace, deps: McpDeps, runId: string, signal: AbortSignal
     ...(deps.hub ? { wsHub: deps.hub } : {}),
     ...(ws.brief ? { brief: ws.brief } : {}),
     ...(ws.lastArtifactId ? { lastArtifactId: ws.lastArtifactId } : {}),
+    sceneParams: sceneParamValues(ws.projectId),
   };
 }
 
@@ -433,28 +436,30 @@ const runPicogk: AgentTool = {
       }
       const done = buildOk.safeParse(r.value);
       if (done.success) {
-        const stats = engineStatsSchema.safeParse(done.data.stats);
-        const stl = done.data.files?.stl;
-        const url = stl ? fileUrl(deps.dataDir, stl) : null;
         ws.lastArtifactId = done.data.artifactId;
         ws.lastRunId = run.id;
         runUpdateState(run.id, "done");
-        if (stats.success && url) {
-          const s = stats.data;
-          deps.emit(ws.conversationId, {
-            type: "geometry.ready",
-            runId: run.id,
-            artifactId: done.data.artifactId,
-            url,
-            format: "stl",
-            stats: {
-              volumeCm3: s.volumeCm3,
-              bbox: { min: s.bboxMin, max: s.bboxMax },
-              triangles: s.triangles,
-              watertight: s.watertight,
-              voxelSizeMm: s.voxelSizeMm,
-            },
-          });
+        const frame = geometryReadyFrame(
+          deps.dataDir,
+          run.id,
+          done.data.artifactId,
+          done.data.stats,
+          done.data.files,
+          done.data.parts,
+        );
+        if (frame) deps.emit(ws.conversationId, frame);
+        // docs/08 §1: parts and brief parameters land in the scene (one undo step per build).
+        if (frame?.type === "geometry.ready") {
+          try {
+            syncBuild(ws.projectId, frame.parts ?? [], ws.brief, run.id, {
+              emit: (f) => {
+                deps.emitAll(f);
+                return null;
+              },
+            });
+          } catch (e) {
+            log.warn("scene sync failed", { runId: run.id, error: String(e) });
+          }
         }
         status("done");
         postToChat(
@@ -472,6 +477,16 @@ const runPicogk: AgentTool = {
           warnings: done.data.warnings ?? [],
           logTail: (done.data.logTail ?? []).slice(-12),
           buildsLeftForBrief: ws.buildsLeft,
+          // docs/08 §1: the separate printable parts, each with its own material and mass
+          parts: frame?.type === "geometry.ready"
+            ? (frame.parts ?? []).filter((p) => p.display).map((p) => ({
+              name: p.name,
+              material: p.material,
+              massG: p.stats?.massG ?? null,
+              volumeCm3: p.stats?.volumeCm3 ?? null,
+              watertight: p.stats?.watertight ?? null,
+            }))
+            : [],
         });
       }
       // Failure from the ladder: typed code + repair hint (docs/14 §4)
@@ -585,13 +600,45 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
 ];
 
 /** Dispatch one tools/call. Never throws: an unexpected error is a typed INTERNAL result. */
+/**
+ * Rebuild the project's latest validated design (its saved design.cs) with the current scene
+ * parameters (docs/04 §3 step 5: a param edit schedules a rebuild). Same path as run_picogk, so
+ * limits, run rows, geometry.ready and scene sync behave identically.
+ */
+export async function rebuildLatest(
+  projectId: string,
+  deps: McpDeps,
+  origin: string,
+): Promise<McpToolResult> {
+  const ws = workspaceFor(projectId, deps.dataDir);
+  if (!ws) return fail("NOT_FOUND", "No such project.");
+  if (!ws.lastArtifactId) return fail("NO_PART", "Nothing was built in this project yet.");
+  let code: string;
+  try {
+    code = await Deno.readTextFile(join(deps.dataDir, "runs", ws.lastArtifactId, "design.cs"));
+  } catch {
+    return fail("NO_PART", "The last build has no saved design.cs to rebuild.");
+  }
+  return await callAgentTool(
+    "run_picogk",
+    { projectId, code, notes: "parameter edit" },
+    deps,
+    origin,
+  );
+}
+
+/** Every tool an agent sees: the build tools plus the scene tools (resolved lazily: no init cycle). */
+export function allTools(): readonly AgentTool[] {
+  return [...AGENT_TOOLS, ...SCENE_TOOLS];
+}
+
 export async function callAgentTool(
   name: string,
   args: Record<string, unknown>,
   deps: McpDeps,
   origin: string,
 ): Promise<McpToolResult> {
-  const tool = AGENT_TOOLS.find((t) => t.name === name);
+  const tool = allTools().find((t) => t.name === name);
   if (!tool) return fail("INVALID_INPUT", `Unknown tool ${name}.`);
   log.info("tool call", { client: origin, tool: name }); // never the payload
   try {

@@ -31,6 +31,17 @@ export function briefParams(brief: AcceptedBrief | undefined): Record<string, nu
   return out;
 }
 
+/**
+ * What ctx.P sees: the brief's values, overridden by the scene's evaluated parameters (docs/08 §3:
+ * the params table is the source of truth once the user or an agent edits a value).
+ */
+export function buildParams(
+  brief: AcceptedBrief | undefined,
+  scene: Record<string, number> | undefined,
+): Record<string, number> {
+  return { ...briefParams(brief), ...(scene ?? {}) };
+}
+
 const zodInput = z.object({
   code: z.string().min(10).max(200_000),
   notes: z.string().default("initial"),
@@ -165,8 +176,8 @@ export const runPicoGKTool: ToolModule<Input> = {
         await engine.run({
           codeId,
           runId: ctx.runId,
-          params: briefParams(ctx.brief),
-          ...(ctx.brief ? { voxelMm: ctx.brief.voxel_size_mm } : {}),
+          params: buildParams(ctx.brief, ctx.sceneParams),
+          ...(ctx.brief ? { voxelMm: ctx.brief.voxel_size_mm, material: ctx.brief.material } : {}),
           exports: ["stl"],
           outDir: runFolder(ctx),
         }),
@@ -223,6 +234,7 @@ export const runPicoGKTool: ToolModule<Input> = {
         notes,
         stats,
         files: { ...(built.data.files ?? {}), ...saved },
+        parts: built.data.parts ?? [],
         logTail: built.data.log ?? [],
         warnings: geometry.value.warnings,
       });

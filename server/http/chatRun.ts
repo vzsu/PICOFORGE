@@ -3,10 +3,11 @@
 // browser run could never build. This module owns that wiring and emits only frames that match
 // ServerEventSchema. DB writes stay in the router (onState).
 
-import { relative } from "jsr:@std/path@^1.0.0";
 import { driveRun, type RunSettings, type RunState } from "../harness/orchestrator.ts";
 import type { HistoryEntry } from "../harness/prompts/context.ts";
-import { type EngineApi, engineStatsSchema } from "../engine/client.ts";
+import type { EngineApi } from "../engine/client.ts";
+import { fileUrl, geometryReadyFrame } from "./geometry.ts";
+import { sceneParamValues, syncBuild } from "../scene/sync.ts";
 import type { ServerFrame } from "../domain/events.ts";
 import type { ContentBlock, Message } from "../db/repo/messages.ts";
 import type { WsHub } from "../harness/tools/_base.ts";
@@ -73,11 +74,7 @@ export function historyFromMessages(messages: Message[], answeringId: string): H
 }
 
 /** `/files/<path relative to the data dir>`; null if the file is outside it. */
-export function fileUrl(dataDir: string, absPath: string): string | null {
-  const rel = relative(dataDir, absPath).replaceAll("\\", "/");
-  if (rel.startsWith("..") || /^[A-Za-z]:/.test(rel) || rel.startsWith("/")) return null;
-  return `/files/${rel}`;
-}
+export { fileUrl };
 
 /** Drive one run and translate orchestrator callbacks into WS frames. Never throws. */
 export async function runChat(deps: ChatRunDeps, args: ChatRunArgs): Promise<RunState> {
@@ -89,6 +86,7 @@ export async function runChat(deps: ChatRunDeps, args: ChatRunArgs): Promise<Run
   };
   // The reply as it will be stored: streamed text, the accepted brief, the built part, an error.
   let replyText = "";
+  let acceptedBrief: unknown = undefined;
   let briefBlock: ContentBlock | null = null;
   let geometryBlock: ContentBlock | null = null;
   let errorBlock: ContentBlock | null = null;
@@ -109,6 +107,7 @@ export async function runChat(deps: ChatRunDeps, args: ChatRunArgs): Promise<Run
       ...(args.settings ? { settings: args.settings } : {}),
       ctx: {
         dataDir,
+        sceneParams: sceneParamValues(args.projectId),
         ...(deps.engine ? { engineClient: deps.engine } : {}),
         ...(deps.hub ? { wsHub: deps.hub } : {}),
       },
@@ -120,13 +119,12 @@ export async function runChat(deps: ChatRunDeps, args: ChatRunArgs): Promise<Run
         },
         onBrief: (_r, brief) => {
           briefBlock = { t: "brief", brief };
+          acceptedBrief = brief;
           emit({ type: "chat.block", messageId: runId, block: { kind: "brief", brief } });
         },
-        onGeometryReady: (_r, artifactId, rawStats, files) => {
-          const stats = engineStatsSchema.safeParse(rawStats);
-          const stl = files?.stl;
-          const url = stl ? fileUrl(dataDir, stl) : null;
-          if (!stats.success || !url) {
+        onGeometryReady: (_r, artifactId, rawStats, files, rawParts) => {
+          const frame = geometryReadyFrame(dataDir, runId, artifactId, rawStats, files, rawParts);
+          if (!frame) {
             log.error("geometry.ready dropped: bad stats or file outside data dir", {
               runId,
               errId: "E-GEO-URL",
@@ -140,22 +138,20 @@ export async function runChat(deps: ChatRunDeps, args: ChatRunArgs): Promise<Run
             });
             return;
           }
-          const s = stats.data;
           geometryBlock = { t: "geometry", artifactId };
-          emit({
-            type: "geometry.ready",
-            runId,
-            artifactId,
-            url,
-            format: "stl",
-            stats: {
-              volumeCm3: s.volumeCm3,
-              bbox: { min: s.bboxMin, max: s.bboxMax },
-              triangles: s.triangles,
-              watertight: s.watertight,
-              voxelSizeMm: s.voxelSizeMm,
-            },
-          });
+          emit(frame);
+          // docs/08 §1: the build's parts and brief parameters land in the scene (one undo step).
+          try {
+            const parts = frame.type === "geometry.ready" ? frame.parts ?? [] : [];
+            syncBuild(args.projectId, parts, acceptedBrief, runId, {
+              emit: (f) => {
+                emit(f);
+                return null;
+              },
+            });
+          } catch (e) {
+            log.warn("scene sync failed", { runId, error: String(e) });
+          }
         },
         onError: (_r, code, detail) => {
           errorBlock = { t: "error", code, msg: String(detail).slice(0, 400) };

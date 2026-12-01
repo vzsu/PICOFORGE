@@ -160,6 +160,32 @@ export const GeometryStats = z.object({
 });
 export type GeometryStats = z.infer<typeof GeometryStats>;
 
+/**
+ * One registered part of a build (ctx.Part / ctx.Op, docs/08 §1). `display` parts are the separate
+ * printable parts: they carry their own mesh `url` and stats; consumed inputs (cutters) do not.
+ */
+export const GeometryPart = z.object({
+  name: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/),
+  kind: z.enum(["part", "op"]),
+  material: z.string(),
+  display: z.boolean(),
+  url: z.string().nullable(),
+  op: z.enum(["union", "subtract", "intersect"]).nullable(),
+  inputs: z.array(z.string()),
+  reads: z.array(z.string()),
+  stats: z.object({
+    volumeCm3: z.number(),
+    massG: z.number(),
+    bbox: z.object({
+      min: z.tuple([z.number(), z.number(), z.number()]),
+      max: z.tuple([z.number(), z.number(), z.number()]),
+    }),
+    triangles: z.number().int(),
+    watertight: z.boolean(),
+  }).nullable(),
+});
+export type GeometryPart = z.infer<typeof GeometryPart>;
+
 export const GeometryReadyEvent = withSeq({
   type: z.literal("geometry.ready"),
   runId: z.string(),
@@ -167,6 +193,8 @@ export const GeometryReadyEvent = withSeq({
   url: z.string(),
   format: z.enum(["glb", "stl"]),
   stats: GeometryStats,
+  /** Separate parts of the build; absent for single-mesh designs (no ctx.Part). */
+  parts: z.array(GeometryPart).max(64).optional(),
 });
 
 export const ViewportCaptureRequestEvent = withSeq({

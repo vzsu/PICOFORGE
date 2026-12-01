@@ -54,7 +54,7 @@ export interface ExplorerView {
   openProject: (id: string) => void;
   design: { label: string; run: string | null; running: boolean } | null;
   runsCount: number;
-  parts: Array<{ id: string; name: string; visible: boolean }>;
+  parts: Array<{ id: string; name: string; visible: boolean; material?: string; massG?: number | null }>;
 }
 
 /** Sidebar Runs panel rows. */
@@ -78,6 +78,8 @@ export interface MainView {
   running: boolean;
   readout: ReadoutView | null;
   stlUrl: string | null;
+  /** Separate parts of the shown build (empty: show stlUrl as one mesh). */
+  parts: Array<{ name: string; material: string; url: string; massG: number | null }>;
   engineOk: boolean;
   /** Connected agents: the status-bar chip. */
   agents: string;
@@ -121,6 +123,7 @@ const MOCK_VIEW: MainView = {
   running: true,
   readout: { ...mock.readout },
   stlUrl: null,
+  parts: [],
   engineOk: true,
   agents: String(mock.statusBar.agents),
   agentNames: ["mcp:claude-code"],
@@ -186,7 +189,12 @@ export function liveView(s: LiveState, now: number): MainView {
     openProject: (id) => void liveSession.openProject(id),
     design: run ? { label: "v1", run: `#${run.id.slice(-4).toLowerCase()}`, running } : null,
     runsCount: s.runs.length,
-    parts: g ? [{ id: "result", name: s.brief?.title ?? "Part", visible: true }] : [],
+    // docs/08 §1: a build that registers parts (ctx.Part) lists each one; otherwise one part.
+    parts: g
+      ? g.parts.length > 0
+        ? g.parts.map((p) => ({ id: p.name, name: p.name, visible: true, material: p.material, massG: p.massG }))
+        : [{ id: "result", name: s.brief?.title ?? "Part", visible: true }]
+      : [],
   };
   return {
     live: true,
@@ -197,6 +205,7 @@ export function liveView(s: LiveState, now: number): MainView {
     running,
     readout: g ? { volumeCm3: g.volumeCm3, massKg: g.massKg, valid: g.watertight, stage: "VALIDATED" } : null,
     stlUrl: g?.url ?? null,
+    parts: g?.parts.map((p) => ({ name: p.name, material: p.material, url: p.url, massG: p.massG })) ?? [],
     engineOk: s.engine === "ok",
     agents: String(s.agents.length),
     agentNames: s.agents,

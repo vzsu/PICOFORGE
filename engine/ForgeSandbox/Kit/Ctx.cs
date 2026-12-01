@@ -9,7 +9,7 @@ namespace PicoForge.Kit;
 /// The only object generated code receives.
 /// Carries voxel size, evaluated parameters (name → number), material, logger, progress.
 /// </summary>
-public sealed class Ctx
+public sealed partial class Ctx
 {
     public float fVoxelMM { get; }
     public Params oParams { get; }
@@ -30,7 +30,7 @@ public sealed class Ctx
         string? runId = null)
     {
         fVoxelMM = voxelMm;
-        oParams = new Params(parameters);
+        oParams = new Params(parameters, NoteRead);
         oMat = material ?? Material.Petg;
         Rng = new Rng(runId ?? "default");
         fTimeLimitS = timeLimitS;
@@ -52,8 +52,13 @@ public sealed class Ctx
 public sealed class Params
 {
     private readonly IReadOnlyDictionary<string, double> _raw;
+    private readonly Action<string>? _onRead;
 
-    public Params(IReadOnlyDictionary<string, double> raw) => _raw = raw;
+    public Params(IReadOnlyDictionary<string, double> raw, Action<string>? onRead = null)
+    {
+        _raw = raw;
+        _onRead = onRead;
+    }
 
     public IReadOnlyCollection<string> Names => _raw.Keys.Order(StringComparer.Ordinal).ToArray();
 
@@ -74,7 +79,11 @@ public sealed class Params
 
     private double Get(string name)
     {
-        if (_raw.TryGetValue(name, out var v)) return v;
+        if (_raw.TryGetValue(name, out var v))
+        {
+            _onRead?.Invoke(name);
+            return v;
+        }
         var known = _raw.Count == 0 ? "(none)" : string.Join(", ", Names);
         throw new KeyNotFoundException($"Parameter '{name}' not found. Known parameters: {known}");
     }

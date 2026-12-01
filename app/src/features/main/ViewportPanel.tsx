@@ -49,6 +49,8 @@ function cubeTransform(e: readonly number[]): string {
 interface ViewportProps {
   /** Live mode: the engine STL to show (null until the first validated build). */
   stlUrl?: string | null;
+  /** Separate parts of that build (docs/08 §1); when present they replace the single mesh. */
+  parts?: ReadonlyArray<{ name: string; material: string; url: string; massG: number | null }>;
   readout: ReadoutView | null;
   live?: boolean;
   /** Hover / selection shared with the explorer; the shown part is "result" (one part per build in P0). */
@@ -61,7 +63,9 @@ interface ViewportProps {
 const HOVER_EVERY_MS = 60;
 const PART_ID = "result";
 
-export function ViewportPanel({ stlUrl = null, readout, live = false, sel, selectColor }: ViewportProps) {
+const NO_PARTS: NonNullable<ViewportProps["parts"]> = [];
+
+export function ViewportPanel({ stlUrl = null, parts = NO_PARTS, readout, live = false, sel, selectColor }: ViewportProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const cubeRef = useRef<HTMLDivElement>(null);
   const triadRef = useRef<SVGSVGElement>(null);
@@ -77,6 +81,10 @@ export function ViewportPanel({ stlUrl = null, readout, live = false, sel, selec
   const [accum, setAccum] = useState(0);
   // Mock-up only: render looks learned from the reference images (loading point cloud, CFD view).
   const [style, setStyle] = useState<RenderStyle>("studio");
+  const [explode, setExplode] = useState(0);
+  const multi = parts.length > 1;
+  // One key per set of meshes: a rebuild with the same part names still reloads (new run URLs).
+  const partsKey = parts.map((p) => `${p.name}@${p.url}#${p.material}`).join("|");
 
   const chooseStyle = (s: RenderStyle) => {
     if (s === style) return;
@@ -155,17 +163,23 @@ export function ViewportPanel({ stlUrl = null, readout, live = false, sel, selec
   }, [live]);
 
   // Live mode: fetch and bake each new validated STL (the engine keeps T0 render-on-demand rules).
+  // A build with separate parts loads every part mesh and bakes them together.
   useEffect(() => {
     const engine = engineRef.current;
     if (!live || !stlUrl || !engine) return;
     let cancelled = false;
     setReady(false);
     fetchingRef.current = true;
-    void fetch(stlUrl)
-      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then((buf) => {
-        if (!cancelled) engine.loadStl(buf);
+    const get = (url: string) =>
+      fetch(url).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`HTTP ${r.status}`))));
+    const job = parts.length > 0
+      ? Promise.all(parts.map((p) => get(p.url))).then((bufs) => {
+        if (!cancelled) engine.loadParts(parts.map((p, i) => ({ name: p.name, material: p.material, stl: bufs[i] })));
       })
+      : get(stlUrl).then((buf) => {
+        if (!cancelled) engine.loadStl(buf);
+      });
+    void job
       .catch(() => {
         if (!cancelled) setMode("error");
       })
@@ -175,16 +189,32 @@ export function ViewportPanel({ stlUrl = null, readout, live = false, sel, selec
     return () => {
       cancelled = true;
     };
-  }, [live, stlUrl]);
+    // partsKey stands for `parts` (a new array every render)
+  }, [live, stlUrl, partsKey]);
+
+  useEffect(() => {
+    engineRef.current?.setExplode(explode);
+  }, [explode]);
+  const hiddenKey = [...(sel?.hidden ?? [])].sort().join("|");
+  useEffect(() => {
+    engineRef.current?.setHiddenParts(sel?.hidden ?? new Set());
+    // hiddenKey stands for the set's contents
+  }, [hiddenKey]);
 
   // Selection colour and tint follow the shared selection state (explorer row or viewport).
   useEffect(() => {
     if (selectColor) engineRef.current?.setSelectColor(selectColor);
   }, [selectColor]);
-  const hovered = sel?.hover === PART_ID, selected = sel?.selected === PART_ID;
+  // Part ids: each part's name for a multi-part build, "result" for a single mesh.
+  const known = (id: string | null | undefined) =>
+    !!id && (parts.length > 0 ? parts.some((p) => p.name === id) : id === PART_ID);
+  const hoverId = known(sel?.hover) ? sel?.hover ?? null : null;
+  const selectedId = known(sel?.selected) ? sel?.selected ?? null : null;
+  const hovered = hoverId !== null, selected = selectedId !== null;
   useEffect(() => {
-    engineRef.current?.setHighlight(selected ? "selected" : hovered ? "hover" : "none");
-  }, [hovered, selected]);
+    engineRef.current?.setPartHighlight(hoverId, selectedId);
+  }, [hoverId, selectedId, partsKey]);
+  const selectedPart = parts.find((p) => p.name === selectedId) ?? null;
 
   const pointerPos = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -196,8 +226,8 @@ export function ViewportPanel({ stlUrl = null, readout, live = false, sel, selec
     if (now - lastHitAt.current < HOVER_EVERY_MS) return;
     lastHitAt.current = now;
     const { x, y } = pointerPos(e);
-    const hit = engineRef.current?.hitTest(x, y) ?? false;
-    if (hit !== hovered) sel.onHover(hit ? PART_ID : null);
+    const hit = engineRef.current?.pick(x, y) ?? null;
+    if (hit !== hoverId) sel.onHover(hit);
   };
   const onCanvasDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     downAt.current = pointerPos(e);
@@ -208,8 +238,7 @@ export function ViewportPanel({ stlUrl = null, readout, live = false, sel, selec
     if (!sel || !hasPart || !d) return;
     const p = pointerPos(e);
     if (Math.hypot(p.x - d.x, p.y - d.y) > 4) return; // a drag orbits; only a click selects
-    const hit = engineRef.current?.hitTest(p.x, p.y) ?? false;
-    sel.onSelect(hit ? PART_ID : null);
+    sel.onSelect(engineRef.current?.pick(p.x, p.y) ?? null);
   };
 
   const view = (v: StudioView) => engineRef.current?.setView(v);
@@ -229,6 +258,9 @@ export function ViewportPanel({ stlUrl = null, readout, live = false, sel, selec
       data-render-style={style}
       data-hover={hovered ? "true" : "false"}
       data-selected={selected ? "true" : "false"}
+      data-parts={parts.length}
+      data-hover-part={hoverId ?? ""}
+      data-selected-part={selectedId ?? ""}
       aria-label="3D viewport"
     >
       <canvas
@@ -242,7 +274,11 @@ export function ViewportPanel({ stlUrl = null, readout, live = false, sel, selec
       />
       {selected && (
         <div className="pf-selchip readout" data-testid="selected-chip">
-          SELECTED · {readout ? `${readout.volumeCm3.toFixed(1)} cm³` : "part"} · Esc to clear
+          {selectedPart
+            ? `${selectedPart.name.toUpperCase()} · ${selectedPart.material}${
+              selectedPart.massG !== null ? ` · ${selectedPart.massG.toFixed(1)} g` : ""
+            } · Esc to clear`
+            : `SELECTED · ${readout ? `${readout.volumeCm3.toFixed(1)} cm³` : "part"} · Esc to clear`}
         </div>
       )}
 
@@ -317,6 +353,23 @@ export function ViewportPanel({ stlUrl = null, readout, live = false, sel, selec
             </ol>
           </div>
         </div>
+      )}
+
+      {live && multi && (
+        <label className="pf-explode" data-testid="explode">
+          <span className="micro-label">Explode</span>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={1}
+            value={Math.round(explode * 100)}
+            aria-label="Explode parts"
+            data-testid="explode-slider"
+            onChange={(e) => setExplode(Number(e.currentTarget.value) / 100)}
+          />
+          <span className="readout pf-muted">{parts.length} parts</span>
+        </label>
       )}
 
       {!live && (
