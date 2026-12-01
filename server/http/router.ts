@@ -27,6 +27,10 @@ import { historyFromMessages, runChat } from "./chatRun.ts";
 import { resolveRunSettings } from "./runSettings.ts";
 import type { EngineSupervisor } from "../engine/supervisor.ts";
 import { getBootToken } from "../config.ts";
+import { type BusDeps, defaultVariant, dispatch, redo, undo } from "../scene/bus.ts";
+import { sceneLoad, variantGet, variantsForProject } from "../scene/store.ts";
+import type { CommandError, CommandResult, Effect } from "../domain/commands.ts";
+import type { Result } from "../domain/result.ts";
 
 const log = makeLogger("http");
 
@@ -129,6 +133,22 @@ export function buildRouter(supervisor?: EngineSupervisor): Hono {
     if (!parsed.ok) return c.json(errRes("INVALID_INPUT", "Validation failed"), 422);
     const project = projectCreate(parsed.data.name, parsed.data.settings ?? {});
     return c.json({ project }, 201);
+  });
+
+  // ── Scene (docs/04 §3, docs/14 get_scene) ─────────────────────────────────
+  app.get("/api/projects/:id/variants", (c) => {
+    const project = projectGet(c.req.param("id"));
+    if (!project) return c.json(errRes("NOT_FOUND", "Project not found"), 404);
+    defaultVariant(project.id);
+    return c.json({ variants: variantsForProject(project.id) });
+  });
+
+  app.get("/api/variants/:id/scene", (c) => {
+    const id = c.req.param("id");
+    const v = variantGet(id);
+    const scene = sceneLoad(id);
+    if (!v || !scene) return c.json(errRes("NOT_FOUND", "Variant not found"), 404);
+    return c.json({ variant: v, scene });
   });
 
   app.get("/api/projects/:id", (c) => {
@@ -349,6 +369,34 @@ public class Design {
     const conv = conversationGet(convId);
     if (!conv) return c.json(errRes("NOT_FOUND", "Conversation not found"), 404);
 
+    /** docs/04 §3 step 5: derived work. Rebuilds wait for P2 per-part builds (logged for now). */
+    const runEffects = (effects: Effect[], conversationId: string) => {
+      for (const e of effects) {
+        if (e.t === "run.cancel" && e.runId !== "all") {
+          supervisor?.client?.cancel(e.runId);
+          runUpdateState(e.runId, "cancelled");
+          broadcast(conversationId, {
+            type: "run.status",
+            runId: e.runId,
+            state: "cancelled",
+            attempt: 1,
+          });
+        } else if (e.t === "run.cancel") {
+          for (const run of runListForConversation(conversationId)) {
+            if (["done", "failed", "cancelled"].includes(run.state)) continue;
+            supervisor?.client?.cancel(run.id);
+            runUpdateState(run.id, "cancelled");
+            broadcast(conversationId, {
+              type: "run.status",
+              runId: run.id,
+              state: "cancelled",
+              attempt: 1,
+            });
+          }
+        } else log.info("scene effect queued", { effect: e.t });
+      }
+    };
+
     return handleWsUpgrade(c.req.raw, convId, (conversationId, _sessionId, ev) => {
       log.debug("WS client event", { conversationId, type: ev.type });
 
@@ -363,6 +411,53 @@ public class Design {
 
       if (ev.type === "viewport.capture.result") {
         resolveCapture(ev.requestId, ev.pngBase64);
+      }
+
+      // docs/04 §3–4: commands from this window go through the bus; the sender gets
+      // cmd.ack / cmd.reject, every window gets scene.patch.
+      if (ev.type === "cmd" || ev.type === "undo" || ev.type === "redo") {
+        const deps: BusDeps = {
+          emit: (frame) => {
+            broadcastAll(frame);
+            return null;
+          },
+        };
+        let r: Result<CommandResult, CommandError>;
+        try {
+          r = ev.type === "cmd"
+            ? dispatch({ kind: "user" }, {
+              variantId: ev.variantId,
+              baseRev: ev.baseRev,
+              groupId: ev.groupId,
+              cmd: ev.cmd,
+            }, deps)
+            : (ev.type === "undo" ? undo : redo)({ kind: "user" }, ev.variantId, deps);
+        } catch (e) {
+          log.error("command failed", { error: String(e) });
+          r = {
+            ok: false,
+            error: { code: "INVALID_COMMAND", message: "the command could not be stored" },
+          };
+        }
+        if (r.ok) {
+          broadcast(conversationId, {
+            type: "cmd.ack",
+            id: ev.id,
+            editId: r.value.editId,
+            variantId: r.value.variantId,
+            rev: r.value.rev,
+            effects: r.value.effects,
+          });
+          runEffects(r.value.effects, conversationId);
+        } else {
+          broadcast(conversationId, {
+            type: "cmd.reject",
+            id: ev.id,
+            code: r.error.code,
+            message: r.error.message,
+            current: r.error.current,
+          });
+        }
       }
 
       if (ev.type === "user.message") {

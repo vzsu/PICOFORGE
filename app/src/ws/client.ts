@@ -4,7 +4,8 @@
 
 // Frames are validated with the generated server schema (app/src/protocol, PROTO-GEN-01):
 // the client trusts exactly what the server is allowed to send (CLAUDE.md #2, both directions).
-import { type ServerEvent, ServerEventSchema } from "../protocol/events.ts";
+import type { ServerEvent } from "../protocol/events.ts";
+import { decodeFrame } from "./decode.ts";
 
 export type WsEvent = ServerEvent;
 export type ServerEventType = ServerEvent["type"];
@@ -82,18 +83,20 @@ export class WsClient {
     };
 
     ws.onmessage = (ev: MessageEvent) => {
-      try {
-        if (typeof ev.data !== "string") return; // PTS1 binary frames get their own decoder (P3)
-        const parsed = ServerEventSchema.safeParse(JSON.parse(ev.data));
-        if (!parsed.success) {
-          console.warn("[ws] dropped a frame that fails ServerEventSchema", parsed.error.issues[0]);
-          return;
+      if (typeof ev.data !== "string") return; // PTS1 binary frames get their own decoder (P3)
+      const decoded = decodeFrame(ev.data);
+      if (!decoded.ok) {
+        console.warn("[ws] dropped a frame that fails ServerEventSchema:", decoded.reason);
+        return;
+      }
+      this._lastSeq = decoded.event.seq;
+      for (const h of this._handlers) {
+        try {
+          h(decoded.event);
+        } catch (e) {
+          // One bad handler must not take the socket (or the other handlers) down.
+          console.error("[ws] handler failed on", decoded.event.type, e);
         }
-        const event = parsed.data;
-        this._lastSeq = event.seq;
-        for (const h of this._handlers) h(event);
-      } catch {
-        /* skip malformed */
       }
     };
 

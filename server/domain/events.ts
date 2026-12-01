@@ -3,6 +3,7 @@
 
 import { z } from "zod";
 import { ModeSchema } from "./modes.ts";
+import { CommandErrorCodeSchema, EffectSchema, PatchOpSchema } from "./commands.ts";
 
 // ─── Client → Server ──────────────────────────────────────────────────────────
 
@@ -30,11 +31,40 @@ export const PingEvent = z.object({
   type: z.literal("ping"),
 });
 
+/**
+ * docs/04 §4 `cmd {id, cmd}`: any command (docs/04 §3). `cmd` stays unknown here: the bus
+ * validates it with CommandSchema and answers cmd.reject INVALID_COMMAND, so one bad command never
+ * drops the socket.
+ */
+export const CmdEvent = z.object({
+  type: z.literal("cmd"),
+  id: z.string().min(1).max(64),
+  variantId: z.string().optional(),
+  baseRev: z.number().int().nonnegative().optional(),
+  groupId: z.string().max(64).optional(),
+  cmd: z.unknown(),
+});
+
+/** Undo / redo the newest edit group of a variant (docs/06 §4 rule 2). */
+export const UndoEvent = z.object({
+  type: z.literal("undo"),
+  id: z.string().min(1).max(64),
+  variantId: z.string(),
+});
+export const RedoEvent = z.object({
+  type: z.literal("redo"),
+  id: z.string().min(1).max(64),
+  variantId: z.string(),
+});
+
 export const ClientEventSchema = z.discriminatedUnion("type", [
   UserMessageEvent,
   RunCancelEvent,
   ViewportCaptureResultEvent,
   PingEvent,
+  CmdEvent,
+  UndoEvent,
+  RedoEvent,
 ]);
 
 export type ClientEvent = z.infer<typeof ClientEventSchema>;
@@ -187,6 +217,33 @@ export const SessionFocusEvent = withSeq({
   origin: z.string(),
 });
 
+/** docs/04 §4 cmd.ack: the command committed (editId null for run.* and variant.fork). */
+export const CmdAckEvent = withSeq({
+  type: z.literal("cmd.ack"),
+  id: z.string(),
+  editId: z.string().nullable(),
+  variantId: z.string().nullable(),
+  rev: z.number().int().nullable(),
+  effects: z.array(EffectSchema),
+});
+
+/** docs/04 §4 cmd.reject: typed refusal; `current` carries the live value for STALE_REV. */
+export const CmdRejectEvent = withSeq({
+  type: z.literal("cmd.reject"),
+  id: z.string(),
+  code: CommandErrorCodeSchema,
+  message: z.string(),
+  current: z.unknown().optional(),
+});
+
+/** docs/04 §4 scene.patch: a variant changed (any actor). ops[] = the committed commands. */
+export const ScenePatchEvent = withSeq({
+  type: z.literal("scene.patch"),
+  variantId: z.string(),
+  rev: z.number().int().nonnegative(),
+  ops: z.array(PatchOpSchema),
+});
+
 export const ServerEventSchema = z.discriminatedUnion("type", [
   HelloEvent,
   MessageCreatedEvent,
@@ -203,6 +260,9 @@ export const ServerEventSchema = z.discriminatedUnion("type", [
   ErrorEvent,
   PongEvent,
   SessionFocusEvent,
+  CmdAckEvent,
+  CmdRejectEvent,
+  ScenePatchEvent,
 ]);
 
 export type ServerEvent = z.infer<typeof ServerEventSchema>;

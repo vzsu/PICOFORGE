@@ -36,16 +36,19 @@ Format: `- [ ] P<phase> · <item> · tests: <IDs> · spec: docs/NN §x`. Top unb
 - [ ] P5 · UI perf benches (PERF-T0-*, PERF-TTFP-*) into `deno task bench` · spec: docs/11 §3
 
 ## P1 · Contracts
-- [ ] P1 · [in progress: lead 2026-11-26] Command and event schemas in `server/domain/`; generated client types (✓ PROTO-GEN-01, events validated client-side; commands pending SPEC-GAP pins + scene.patch ops) · tests: protocol round-trips
+- [x] P1 · (✓ 2026-12-01) Command and event schemas in `server/domain/commands.ts` + `events.ts` (cmd, undo, redo, cmd.ack, cmd.reject, scene.patch); generated client types; PinTarget/PinRule from the docs/06 column comments; scene.patch ops[] = committed commands (proposal, awaiting accept) · tests: PROTO-CMD-01/02, PROTO-FRAME-01, PROTO-FUZZ-01/02
 - [x] P1 · (✓ 2026-11-26) `PTS1` codec (server + client via gen:protocol) · tests: PREVIEW-CODEC-01, -02
-- [ ] P1 · Command bus with permissions and `STALE_REV` · tests: DATA-REV-01
+- [x] P1 · (✓ 2026-12-01) Command bus with permissions and `STALE_REV`; WS `cmd`/`undo`/`redo`; REST `/api/projects/:id/variants`, `/api/variants/:id/scene` · tests: DATA-REV-01, BUS-PERM-01, BUS-FORK-01
 
 - [x] P0+ · (✓ 2026-11-26) Mock-up viewport looks from reference images: Loading (x-ray + point dust), CFD (colormap + legend) · tests: UI-VIS-mock-points, UI-VIS-mock-cfd
 
 ## P2 · Parts and autosave
-- [ ] P2 · Migration 0002 · tests: DATA-PLAN-*
-- [ ] P2 · Expression engine · tests: CAD-EXPR-*
-- [ ] P2 · Edits log, undo/redo, snapshots · tests: DATA-UNDO-*, DATA-SNAP-01
+- [x] P2 · (✓ 2026-12-01, as 0004_parametric.sql: 0002 was taken) Parametric tables · tests: DATA-PLAN-01..04
+- [x] P2 · (✓ 2026-12-01, Pratt parser, no eval) Expression engine; param.set re-evaluates dependents · tests: CAD-EXPR-01..10, BUS-PARAM-01
+- [x] P2 · (✓ 2026-12-01) Edits log, undo/redo (groups), snapshots every 50 edits, replay · tests: DATA-UNDO-01/02, DATA-SNAP-01, DATA-AUTOSAVE-01, CAD-DANGLING-01
+- [ ] P2 · Autosave drills: slider scrub = one edit; kill between ack and next command · tests: DATA-AUTOSAVE-02/03
+- [ ] P2 · Brief parameters become scene params (source brief); builds register parts as scene nodes; rebuild effect re-runs the build · spec: docs/08 §1, §3
+- [ ] P2 · Agent tools get_scene / set_param / transform_part / add_op / fork_variant over the bus · spec: docs/14 §3
 - [ ] P2 · Kit `ctx.Part` / `ctx.Op` / per-part cache · tests: CAD-BOOL-*, DATA-CACHE-*
 - [ ] P2 · Emitter + user region + code panel · tests: CAD-EQUIV-01, CAD-REGION-01
 
@@ -81,3 +84,11 @@ Format: `- [ ] P<phase> · <item> · tests: <IDs> · spec: docs/NN §x`. Top unb
 
 ## Later phases
 P4 UI shell · P5 low-end rendering · P7 modes and analysis · P8 capture · P9 packaging — expand when P3 is green.
+
+## P10 · Print (human 2026-12-01: "put this in after the base model of this app is ready")
+Starts after P9. Proposed spec wording: devlog 2026-12-01, SPEC-GAP-PRINT-01/02.
+- [ ] P10 · Print profiles per material and process (FDM, resin, SLS, SLM): layer height, nozzle, temperatures, density, cost/kg · SPEC-GAP-PRINT-02
+- [ ] P10 · Printability checks: bed fit, overhang area, smallest feature vs nozzle, support volume, orientation · SPEC-GAP-PRINT-02
+- [ ] P10 · Engine slicing (PicoGK PolySliceStack) → perimeters, infill, supports per layer; G-code / CLI export · SPEC-GAP-PRINT-01
+- [ ] P10 · Viewport print playback: nozzle traces paths, beads appear layer by layer; scrubber, speed, time/filament/cost · SPEC-GAP-PRINT-01
+- [ ] P10 · Rebuild the FPV frame, V8 and car as multi-part, printable assemblies (needs P2 parts; ask before paid runs)
