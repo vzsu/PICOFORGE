@@ -6,7 +6,7 @@
 import { driveRun, type RunSettings, type RunState } from "../harness/orchestrator.ts";
 import type { HistoryEntry } from "../harness/prompts/context.ts";
 import type { EngineApi } from "../engine/client.ts";
-import { fileUrl, geometryReadyFrame } from "./geometry.ts";
+import { fileUrl, geometryReadyFrameWithView } from "./geometry.ts";
 import { sceneParamValues, syncBuild } from "../scene/sync.ts";
 import type { ServerFrame } from "../domain/events.ts";
 import type { ContentBlock, Message } from "../db/repo/messages.ts";
@@ -96,6 +96,37 @@ export async function runChat(deps: ChatRunDeps, args: ChatRunArgs): Promise<Run
     for (const b of [briefBlock, geometryBlock, errorBlock]) if (b) blocks.push(b);
     if (blocks.length > 0) deps.onAssistant?.(blocks);
   };
+  /** The last build's frame, still being prepared; the run waits for it before it ends. */
+  let pendingGeometry: Promise<void> | null = null;
+  const shipGeometry = (frame: ServerFrame | null) => {
+    if (!frame) {
+      log.error("geometry.ready dropped: bad stats or file outside data dir", {
+        runId,
+        errId: "E-GEO-URL",
+      });
+      emit({
+        type: "error",
+        errId: "E-GEO-URL",
+        code: "ENGINE_PROTOCOL",
+        message: "The build finished but its mesh could not be served.",
+        recoverable: true,
+      });
+      return;
+    }
+    emit(frame);
+    // docs/08 §1: the build's parts and brief parameters land in the scene (one undo step).
+    try {
+      const parts = frame.type === "geometry.ready" ? frame.parts ?? [] : [];
+      syncBuild(args.projectId, parts, acceptedBrief, runId, {
+        emit: (f) => {
+          emit(f);
+          return null;
+        },
+      });
+    } catch (e) {
+      log.warn("scene sync failed", { runId, error: String(e) });
+    }
+  };
   try {
     const result = await driveRun({
       runId,
@@ -123,35 +154,17 @@ export async function runChat(deps: ChatRunDeps, args: ChatRunArgs): Promise<Run
           emit({ type: "chat.block", messageId: runId, block: { kind: "brief", brief } });
         },
         onGeometryReady: (_r, artifactId, rawStats, files, rawParts) => {
-          const frame = geometryReadyFrame(dataDir, runId, artifactId, rawStats, files, rawParts);
-          if (!frame) {
-            log.error("geometry.ready dropped: bad stats or file outside data dir", {
-              runId,
-              errId: "E-GEO-URL",
-            });
-            emit({
-              type: "error",
-              errId: "E-GEO-URL",
-              code: "ENGINE_PROTOCOL",
-              message: "The build finished but its mesh could not be served.",
-              recoverable: true,
-            });
-            return;
-          }
           geometryBlock = { t: "geometry", artifactId };
-          emit(frame);
-          // docs/08 §1: the build's parts and brief parameters land in the scene (one undo step).
-          try {
-            const parts = frame.type === "geometry.ready" ? frame.parts ?? [] : [];
-            syncBuild(args.projectId, parts, acceptedBrief, runId, {
-              emit: (f) => {
-                emit(f);
-                return null;
-              },
-            });
-          } catch (e) {
-            log.warn("scene sync failed", { runId, error: String(e) });
-          }
+          // The viewport meshes are simplified once on the server first (about a second), then sent.
+          pendingGeometry = geometryReadyFrameWithView(
+            dataDir,
+            runId,
+            artifactId,
+            rawStats,
+            files,
+            rawParts,
+          )
+            .then((frame) => shipGeometry(frame));
         },
         onError: (_r, code, detail) => {
           errorBlock = { t: "error", code, msg: String(detail).slice(0, 400) };
@@ -166,6 +179,7 @@ export async function runChat(deps: ChatRunDeps, args: ChatRunArgs): Promise<Run
         },
       },
     });
+    await pendingGeometry;
     saveReply();
     if (result.state === "done") {
       emit({ type: "chat.done", messageId: runId, usage: { inputTokens: 0, outputTokens: 0 } });

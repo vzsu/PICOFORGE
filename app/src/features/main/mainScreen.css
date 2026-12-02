@@ -645,3 +645,29 @@ button.pf-face:hover { background: var(--raised); color: var(--ink); }
   background: var(--surface-2, rgba(28, 28, 30, 0.82)); border: 1px solid var(--hairline, rgba(255, 255, 255, 0.08));
 }
 .pf-explode input[type="range"] { width: 120px; accent-color: var(--select); }
+
+/* Runs / Designs rows open a version (UX-2) */
+.pf-run-btn { width: 100%; text-align: left; background: none; border: 0; color: inherit; cursor: pointer; border-radius: 8px; }
+.pf-run-btn:hover:not(:disabled) { background: var(--fill-2, rgba(255, 255, 255, 0.06)); }
+.pf-run-btn:disabled { cursor: default; }
+.pf-run-btn.is-picked { box-shadow: inset 2px 0 0 var(--select); }
+.pf-sb-action, .pf-sb-notice { background: none; border: 0; cursor: pointer; color: inherit; padding: 0 8px; }
+.pf-sb-action { color: var(--select); }
+.pf-sb-notice { color: var(--warn, #ffb340); }
+
+/* Viewport tool panels (UX-1/UX-2): under the toolbar, quiet, readable */
+.pf-toolpanel {
+  position: absolute; left: 16px; top: 108px; z-index: 4; max-width: calc(100% - 32px);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 12px;
+  padding: 6px 10px; border-radius: 10px;
+  background: var(--surface-2, rgba(28, 28, 30, 0.82)); border: 1px solid var(--hairline, rgba(255, 255, 255, 0.08));
+}
+.pf-toolpanel-name { color: var(--select); }
+.pf-toolpanel input[type="range"] { width: 140px; accent-color: var(--select); }
+.pf-offset { display: flex; align-items: center; gap: 6px; }
+.pf-offset label { display: flex; align-items: center; gap: 3px; }
+.pf-offset input { width: 56px; background: transparent; color: inherit; border: 1px solid var(--hairline, rgba(255,255,255,0.15)); border-radius: 6px; padding: 2px 4px; font: inherit; }
+.pf-tool:disabled { opacity: 0.35; cursor: default; }
+
+/* Settings → MCP: the agent prompt block (UX-4) */
+.pf-settings-prompt { white-space: pre-wrap; max-height: 220px; overflow: auto; margin: 0; }

@@ -303,13 +303,27 @@ export function bakeAo(g: Grid, positions: Float32Array, normals: Float32Array, 
   const dirs = hammersleyDirs(RAYS);
   const D = diag * 0.25;
   const step = g.h * 1.25;
-  const steps = Math.ceil(D / step);
   const { nx, ny, nz, f } = g;
   const vc = positions.length / 3;
   const ao = new Float32Array(vc);
+  // Vertices in the same occupancy cell facing the same way see the same sky: trace once per
+  // (cell, dominant normal direction) and reuse. Cost now follows the grid surface (~110² cells),
+  // not the vertex count, so a 4 M-triangle engine bakes as fast as a bracket.
+  const memo = new Map<number, number>();
   for (let v = 0; v < vc; v++) {
     const px = positions[3 * v], py = positions[3 * v + 1], pz = positions[3 * v + 2];
     const n0 = normals[3 * v], n1 = normals[3 * v + 1], n2 = normals[3 * v + 2];
+    // memo cells are 1.5 occupancy cells: AO is low-frequency and the smoothing pass blends them
+    const mh = g.h * 1.5;
+    const ci = Math.round((px - g.x0) / mh), cj = Math.round((py - g.y0) / mh), ck = Math.round((pz - g.z0) / mh);
+    const an0 = Math.abs(n0), an1 = Math.abs(n1), an2 = Math.abs(n2);
+    const dirKey = an0 >= an1 && an0 >= an2 ? (n0 > 0 ? 0 : 1) : an1 >= an2 ? (n1 > 0 ? 2 : 3) : (n2 > 0 ? 4 : 5);
+    const key = ((ci + 1) + (cj + 1) * (nx + 2) + (ck + 1) * (nx + 2) * (ny + 2)) * 6 + dirKey;
+    const known = memo.get(key);
+    if (known !== undefined) {
+      ao[v] = known;
+      continue;
+    }
     // Tangent frame.
     const tx0 = Math.abs(n0) < 0.9 ? 1 : 0, ty0 = Math.abs(n0) < 0.9 ? 0 : 1;
     let t0 = ty0 * n2, t1 = -tx0 * n2, t2 = tx0 * n1 - ty0 * n0; // a × n with a = (tx0,ty0,0)
@@ -329,8 +343,9 @@ export function bakeAo(g: Grid, positions: Float32Array, normals: Float32Array, 
     for (let r = 0; r < RAYS; r++) {
       const a = dirs[3 * r], b = dirs[3 * r + 1], c = dirs[3 * r + 2];
       const dx = t0 * a + b0 * b + n0 * c, dy = t1 * a + b1 * b + n1 * c, dz = t2 * a + b2 * b + n2 * c;
-      for (let s = 1; s <= steps; s++) {
-        const t = s * step;
+      // geometric marching: fine next to the surface (contact shadows), coarse far away where an
+      // occluder weighs little; about half the lookups of uniform steps
+      for (let t = step; t <= D; t = t * 1.18 + step * 0.25) {
         const x = sx + dx * t, y = syy + dy * t, z = szz + dz * t;
         if (y < 0) { occ += 1 - t / D; break; } // studio floor occludes too
         const i = Math.round((x - g.x0) / g.h), j = Math.round((y - g.y0) / g.h), k = Math.round((z - g.z0) / g.h);
@@ -342,6 +357,7 @@ export function bakeAo(g: Grid, positions: Float32Array, normals: Float32Array, 
       }
     }
     ao[v] = 1 - occ / RAYS;
+    memo.set(key, ao[v]);
   }
   // Smooth once over mesh neighbours.
   const sum = new Float32Array(vc), cnt = new Uint16Array(vc);

@@ -111,6 +111,46 @@ test.describe("UI-FLOW-parts", () => {
     const scene = await tool("get_scene", { projectId });
     expect(scene.params.find((p: { name: string }) => p.name === "plate_t")).toMatchObject({ expr: "3", source: "agent" });
 
+    // ── UX-1: move a part by a typed offset; it lands in the scene; Ctrl+Z undoes it ──
+    await expect(vp).toHaveAttribute("data-viewport-ready", "true", { timeout: 90_000 });
+    await page.getByTestId("part-row-top_plate").click();
+    await page.keyboard.press("w");
+    await expect(page.getByTestId("transform-panel")).toContainText("TOP_PLATE");
+    await expect(page.getByTestId("snap-state")).toContainText("1 mm");
+    await page.getByTestId("offset-z").fill("15");
+    await page.getByTestId("offset-apply").click();
+    await expect.poll(async () =>
+      (await tool("get_scene", { projectId })).parts.find((p: { name: string }) => p.name === "top_plate").trs.t[2]
+    ).toBe(15);
+    await page.getByTestId("thread").click({ position: { x: 5, y: 5 } }); // focus off the inputs
+    await page.keyboard.press("Control+z");
+    await expect.poll(async () =>
+      (await tool("get_scene", { projectId })).parts.find((p: { name: string }) => p.name === "top_plate").trs.t[2]
+    ).toBe(0);
+    await expect(page.getByTestId("offset-z")).toHaveValue("0.0");
+
+    // ── UX-2: section, designs panel with versions, back to latest ──
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("s");
+    await expect(page.getByTestId("section-panel")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("section-panel")).toHaveCount(0);
+    await page.getByTestId("rail-designs").click();
+    const rows = page.locator("[data-testid^=design-row-]");
+    await expect(rows).toHaveCount(2); // the build and the set_param rebuild
+    await rows.nth(1).click();
+    await expect(page.getByTestId("viewing-banner")).toBeVisible();
+    await page.getByTestId("viewing-banner").click();
+    await expect(page.getByTestId("viewing-banner")).toHaveCount(0);
+
+    // ── UX-4: Settings shows where agents reach the server, live, and the agent prompt ──
+    await page.getByTestId("rail-settings").click();
+    await page.getByTestId("settings-section-mcp").click();
+    await expect(page.getByTestId("mcp-address").first()).toHaveAttribute("data-reachable", "true");
+    await expect(page.getByTestId("mcp-prompt")).toContainText("picoforge://guide");
+    await expect(page.getByTestId("mcp-prompt")).toContainText("ctx.Part");
+    await expect(page.getByTestId("mcp-prompt")).not.toContainText(MCP_TOKEN);
+
     expect(errors).toEqual([]);
   });
 });

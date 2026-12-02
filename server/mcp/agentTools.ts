@@ -17,7 +17,7 @@ import { conversationCreate, conversationList } from "../db/repo/conversations.t
 import { type ContentBlock, messageCreate } from "../db/repo/messages.ts";
 import { runCreate, runGet, runListForConversation, runUpdateState } from "../db/repo/runs.ts";
 import { join } from "jsr:@std/path@^1.0.0";
-import { geometryReadyFrame } from "../http/geometry.ts";
+import { geometryReadyFrameWithView } from "../http/geometry.ts";
 import { sceneParamValues, syncBuild } from "../scene/sync.ts";
 import { SCENE_TOOLS } from "./sceneTools.ts";
 import { buildRepairHint, isBudgetExhausted } from "../harness/prompts/repair.ts";
@@ -439,7 +439,7 @@ const runPicogk: AgentTool = {
         ws.lastArtifactId = done.data.artifactId;
         ws.lastRunId = run.id;
         runUpdateState(run.id, "done");
-        const frame = geometryReadyFrame(
+        const frame = await geometryReadyFrameWithView(
           deps.dataDir,
           run.id,
           done.data.artifactId,

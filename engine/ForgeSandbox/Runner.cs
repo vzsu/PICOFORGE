@@ -152,8 +152,10 @@ internal static class Runner
                 throw new SandboxFailure("EMPTY_GEOMETRY", "voxBuild returned null or an empty Voxels");
             log($"[runner] voxBuild completed in {swBuild.ElapsedMilliseconds}ms");
 
+            // Mesh the result once: stats, the STL and the viewport mesh all use it.
             var swStats = Stopwatch.StartNew();
-            var stats = Stats.Of(ctx, result, bProbeMinWall: true);
+            using var unionMesh = result.mshAsMesh();
+            var stats = Stats.Of(ctx, result, unionMesh, bProbeMinWall: true);
             swStats.Stop();
 
             var swExport = Stopwatch.StartNew();
@@ -165,9 +167,12 @@ internal static class Runner
                     case "stl":
                     {
                         var p = Path.Combine(job.OutDir, "part.stl");
-                        using var mesh = result.mshAsMesh();
-                        mesh.SaveToStlFile(p);
+                        unionMesh.SaveToStlFile(p);
                         files["stl"] = p;
+                        // compact indexed copy for the viewport (no welding in the browser)
+                        var view = Path.Combine(job.OutDir, "view", "part.pfm");
+                        MeshIo.WritePfm(unionMesh, view);
+                        files["view"] = view;
                         break;
                     }
                     case "vdb":
@@ -232,6 +237,7 @@ internal static class Runner
                 var s = Stats.OfMesh(mesh);
                 file = Path.Combine(job.OutDir, "parts", p.Name + ".stl");
                 mesh.SaveToStlFile(file);
+                MeshIo.WritePfm(mesh, Path.Combine(job.OutDir, "view", p.Name + ".pfm"));
                 stats = new
                 {
                     volumeCm3 = s.VolumeCm3,
@@ -291,8 +297,8 @@ internal static class Runner
             using var vox = LoadTarget(job.Target);
             var ctx = new Ctx(voxelMm, new Dictionary<string, double>(), log, _ => { });
             bool wantWall = job.Ops.Any(o => OpType(o) == "wall_min");
-            var s = Stats.Of(ctx, vox, bProbeMinWall: wantWall);
             using var mesh = vox.mshAsMesh();
+            var s = Stats.Of(ctx, vox, mesh, bProbeMinWall: wantWall);
 
             var results = new List<object>();
             foreach (var op in job.Ops)

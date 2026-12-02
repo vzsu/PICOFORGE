@@ -93,10 +93,10 @@ Human: "some ui ux are not working like the move icons and snapping feature and 
 just for showcase and the not realtime UI changes when i select the new object or project with the
 side bar and in the settings it should provide the actual ip address that it receives in realtime and
 then gives a copyblock prompt for the agent how it can access and know how to properly use this"
-- [ ] UX-1 · Viewport Move / Rotate tools work: gizmo on the selected part (W move, E rotate, R scale), snapping 1 mm / 15° (Shift 0.1 mm / 1°, Ctrl off), numeric entry, live Δx Δy Δz readout, one `part.transform` command on release, undo; the viewport applies each part's trs · spec: docs/08 §4.2 · tests: CAD-XFORM-01
-- [ ] UX-2 · Every sidebar rail icon does something real (Projects, Designs, Runs, Agents, Settings): no showcase-only buttons; Section / Measure / Capture tools too, or hidden until built · spec: docs/02 §1
-- [ ] UX-3 · Realtime UI on selection: picking a project, design, run or part in the sidebar/explorer updates chat, brief, viewport, parts list and files at once, with no reload and no stale state · spec: docs/02 §1, docs/03
-- [ ] UX-4 · Settings → MCP connections shows the address(es) the server is actually reachable at, live (refreshes when it changes), plus a copy block: the connect command and a ready-to-paste agent prompt (read picoforge://guide, open_project, post_message, brief → build → inspect → capture, ctx.Part for separate parts, get_scene / set_param), token masked until revealed · spec: docs/14 §10, docs/02 §6
+- [x] UX-1 · (✓ 2026-12-02; gizmo, snapping 1 mm/15°, Shift 0.1 mm/1°, Ctrl free, Q world/local, typed offset, live Δ readout, one part.transform per release, Ctrl+Z/Ctrl+Shift+Z; pivot = part centre, DECISION) Viewport Move / Rotate tools work: gizmo on the selected part (W move, E rotate, R scale), snapping 1 mm / 15° (Shift 0.1 mm / 1°, Ctrl off), numeric entry, live Δx Δy Δz readout, one `part.transform` command on release, undo; the viewport applies each part's trs · spec: docs/08 §4.2 · tests: CAD-XFORM-01
+- [x] UX-2 · (✓ 2026-12-02; Designs panel = saved versions, Runs rows open a part, Section plane, Measure two points, Capture PNG; Agents/Settings already real) Every sidebar rail icon does something real (Projects, Designs, Runs, Agents, Settings): no showcase-only buttons; Section / Measure / Capture tools too, or hidden until built · spec: docs/02 §1
+- [x] UX-3 · (✓ 2026-12-02; project switch clears at once, agent focus switch too, scene edits from any actor show live via scene.patch, viewing an earlier version with a way back) Realtime UI on selection: picking a project, design, run or part in the sidebar/explorer updates chat, brief, viewport, parts list and files at once, with no reload and no stale state · spec: docs/02 §1, docs/03
+- [x] UX-4 · (✓ 2026-12-02; live list refreshed every 5 s, LAN addresses shown as off unless HOST=0.0.0.0, copy command + copy agent prompt, token masked) Settings → MCP connections shows the address(es) the server is actually reachable at, live (refreshes when it changes), plus a copy block: the connect command and a ready-to-paste agent prompt (read picoforge://guide, open_project, post_message, brief → build → inspect → capture, ctx.Part for separate parts, get_scene / set_param), token masked until revealed · spec: docs/14 §10, docs/02 §6
   - SECURITY (decide at "go"): the server binds 127.0.0.1 only. Showing a LAN IP that other machines can use means binding 0.0.0.0, which exposes the token-protected MCP and API to the network. Default: show the loopback URL; LAN access only as an explicit opt-in toggle.
 
 ## P10 · Print (human 2026-12-01: "put this in after the base model of this app is ready")
@@ -106,3 +106,11 @@ Starts after P9. Proposed spec wording: devlog 2026-12-01, SPEC-GAP-PRINT-01/02.
 - [ ] P10 · Engine slicing (PicoGK PolySliceStack) → perimeters, infill, supports per layer; G-code / CLI export · SPEC-GAP-PRINT-01
 - [ ] P10 · Viewport print playback: nozzle traces paths, beads appear layer by layer; scrubber, speed, time/filament/cost · SPEC-GAP-PRINT-01
 - [ ] P10 · Rebuild the FPV frame, V8 and car as multi-part, printable assemblies (needs P2 parts; ask before paid runs)
+
+## Performance (human 2026-12-02: "slow and laggy … no more load on the PC")
+- [x] PERF · (✓ 2026-12-02) Engine writes indexed PFM meshes; the union is meshed once per build (was twice: stats + STL; inspect too) · tests: ENG-VIEW-01
+- [x] PERF · (✓) Server simplifies each build's viewport meshes once to the T0 budget (300 k triangles, meshoptimizer) with crease normals; cached view/<name>.lod.pfm; old STL-only builds converted on first open · tests: VIEW-LOD-01/02, VIEW-PREP-01..03
+- [x] PERF · (✓) Browser: no weld, no simplify, AO memoised per occupancy cell + geometric marching, GPU picking (1 px), memoised chat history, autoscroll only on content change
+- [ ] PERF · First open of a big pre-PFM build waits on the server once (V8: 11 s); precompute in the background at boot
+- [ ] PERF · Async GPU pick readback (WebGL2 fence) to remove the ~3 ms stall per hover pick
+- [ ] PERF · Per-part build cache (DATA-CACHE-*) so a param edit re-voxelises only the parts that read it

@@ -21,6 +21,7 @@ import { conversationCreate, conversationGet, conversationList } from "../db/rep
 import { messageCreate, messageList } from "../db/repo/messages.ts";
 import { artifactGet, runCreate, runListForConversation, runUpdateState } from "../db/repo/runs.ts";
 import { latestPart, listRunFiles } from "./designFiles.ts";
+import { connectInfo, lanAddresses } from "./connectInfo.ts";
 import { settingsGet, SettingsPatchSchema, settingsSet } from "../db/repo/settings.ts";
 import { clearBaseUrl, ensureMcpToken, getConfig, writeApiKey, writeBaseUrl } from "../config.ts";
 import { AVAILABLE_MODELS, testApiKey } from "../harness/anthropic.ts";
@@ -282,16 +283,19 @@ export function buildRouter(supervisor?: EngineSupervisor): Hono {
 
   // ── MCP connection info for Settings (boot-token protected; agents never see it) ──
 
+  // UX-4: the addresses the server is reachable at right now (re-read on every request, so the
+  // window sees a new Wi-Fi address live) and the copy-paste agent prompt.
   app.get("/api/mcp/connect", async (c) => {
     const cfg = getConfig();
-    const url = `http://127.0.0.1:${cfg.PORT}/mcp`;
     const token = await ensureMcpToken(cfg.DATA_DIR);
-    return c.json({
-      url,
-      token,
-      claudeCode:
-        `claude mcp add --transport http picoforge ${url} --header "X-PicoForge-Token: ${token}"`,
-    });
+    return c.json(connectInfo(cfg.HOST, cfg.PORT, token, lanAddresses()));
+  });
+
+  // A past build's part, to look at an earlier design version (Designs / Runs panels)
+  app.get("/api/runs/:id/part", async (c) => {
+    const part = await latestPart(getConfig().DATA_DIR, [c.req.param("id")]);
+    if (!part) return c.json(errRes("NOT_FOUND", "That run has no saved part"), 404);
+    return c.json({ part });
   });
 
   // ── Models (available models list for UI) ──────────────────────────────────

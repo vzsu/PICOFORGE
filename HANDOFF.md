@@ -1,4 +1,4 @@
-# HANDOFF · 2026-12-01 · Claude (lead)
+# HANDOFF · 2026-12-02 · Claude (lead)
 
 ## Phase
 - P0 gate: green except `smoke:live` (a real model costs money; it needs your approval and key).
@@ -32,13 +32,23 @@
 - **Agent tools:** `get_scene`, `set_param`, `transform_part`, `add_op` and `fork_variant`, all
   documented in the guide (§3, §9c, example 5).
 
+- **Performance (2026-12-02):**
+  - Engine PFM meshes, simplified once per build on the server to 300 k triangles, cached as
+    `view/*.lod.pfm` with normals.
+  - The browser does no welding or simplification, AO is memoised, and picking runs on the GPU.
+  - Stack bake 4.3–7.9 s → 0.58 s; V8 24 s → 1.0 s; 36.8 MB → 5.3 MB per open.
+- **UX-1..4 done:**
+  - Move/rotate/scale gizmo with snapping, typed offset and undo.
+  - Designs and Runs panels open versions; section, measure and capture tools.
+  - Instant project switch.
+  - Settings shows live reachable addresses plus a copy-paste agent prompt.
+
 ## Half-done (exact files and state)
-- No UI yet for editing parameters or transforming parts in the window. The bus and WS commands exist
-  (`server/scene/bus.ts`, `cmd` / `undo` / `redo` frames). The inspector sheet is BACKLOG P4.
+- No UI yet for editing parameters (the bus and WS `param.set` exist). The inspector sheet is BACKLOG P4.
 - The brief card shows the brief's original numbers, not edited scene values; the inspector will show
   scene params.
-- `transform_part` / `part.transform` is stored in the scene. The viewport does not yet apply a part's
-  trs, and builds do not apply it to ops (docs/08 §4.2 gizmo is P2/P4).
+- Part transforms show in the viewport and are stored in the scene, but builds do not apply them to
+  ops or exports yet (the 3MF assembly export will).
 - Per-part cache (DATA-CACHE-*), the emitter with the user region (CAD-EQUIV/REGION) and the autosave
   drills (DATA-AUTOSAVE-02/03) are still open in P2.
 

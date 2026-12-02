@@ -24,7 +24,8 @@ function mimeFor(path: string): string {
 }
 
 /** Build outputs only (design code, brief, report, meshes, captures). */
-const SERVABLE_EXT = new Set(["stl", "glb", "3mf", "vdb", "png", "json", "cs"]);
+// pfm: the compact indexed viewport mesh (engine Kit/MeshIo.cs)
+const SERVABLE_EXT = new Set(["stl", "glb", "3mf", "vdb", "png", "json", "cs", "pfm"]);
 
 /**
  * B-014 (SEC-FILES-01): /files/* has no token (the viewport fetches meshes by URL), so it may serve

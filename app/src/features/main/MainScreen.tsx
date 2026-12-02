@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { Icon, type IconName } from "./Icons.tsx";
 import { Explorer, type PartSelection } from "./Explorer.tsx";
-import { AgentsPanel, RunsPanel } from "./Panels.tsx";
+import { AgentsPanel, DesignsPanel, RunsPanel } from "./Panels.tsx";
 import { SettingsOverlay } from "./SettingsOverlay.tsx";
 import { settingsStore, useSettings } from "../../live/settings.ts";
 import { ChatColumn } from "./ChatColumn.tsx";
@@ -39,6 +39,9 @@ export function MainScreen() {
   const [hiddenParts, setHiddenParts] = useState<ReadonlySet<string>>(new Set());
   const settings = useSettings();
   const rootRef = useRef<HTMLDivElement>(null);
+  // the key handler is registered once; it reads the newest view through this ref
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const drag = useRef<{ x: number; frac: number } | null>(null);
 
   useEffect(() => {
@@ -56,6 +59,17 @@ export function MainScreen() {
       if (e.key === "Escape") {
         setOverlayOpen(false);
         setSelectedPart(null); // docs/02 §5: Esc deselects
+      }
+      // docs/06 §4: undo / redo the newest edit group (not while typing in a field)
+      const typing = e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+      if (!typing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) viewRef.current.redo();
+        else viewRef.current.undo();
+      }
+      if (!typing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        viewRef.current.redo();
       }
     };
     window.addEventListener("resize", onResize);
@@ -81,9 +95,10 @@ export function MainScreen() {
     selected: selectedPart,
     onHover: setHoverPart,
     onSelect: setSelectedPart,
-    hidden: hiddenParts,
+    // Scene parts hide for everyone (node.hide/show, undoable); other rows hide locally.
+    hidden: view.sceneParts.size > 0 ? view.hidden : hiddenParts,
     onToggleHidden: (id) =>
-      setHiddenParts((h) => {
+      view.sceneParts.has(id) ? view.togglePart(id) : setHiddenParts((h) => {
         const n = new Set(h);
         if (n.has(id)) n.delete(id);
         else n.add(id);
@@ -92,7 +107,17 @@ export function MainScreen() {
   };
   const panel = (overlay: boolean) =>
     rail === "runs"
-      ? <RunsPanel runs={view.runs} overlay={overlay} />
+      ? <RunsPanel runs={view.runs} overlay={overlay} viewing={view.viewing} onOpen={view.viewRun} />
+      : rail === "designs"
+      ? (
+        <DesignsPanel
+          designs={view.designs}
+          overlay={overlay}
+          viewing={view.viewing}
+          onOpen={view.viewRun}
+          onLatest={view.backToLatest}
+        />
+      )
       : rail === "agents"
       ? <AgentsPanel agents={view.agentNames} overlay={overlay} />
       : <Explorer overlay={overlay} live={view.explorer} sel={sel} files={view.files} />;
@@ -183,7 +208,7 @@ export function MainScreen() {
               </div>
               <div className="pf-tabbed-body">
                 <div className="pf-tabbed-pane" hidden={pane !== "chat"}><ChatColumn view={view} /></div>
-                <div className="pf-tabbed-pane" hidden={pane !== "viewport"}><ViewportPanel live={view.live} stlUrl={view.stlUrl} parts={view.parts} readout={view.readout} sel={sel} selectColor={settings.selectColor} /></div>
+                <div className="pf-tabbed-pane" hidden={pane !== "viewport"}><ViewportPanel live={view.live} stlUrl={view.stlUrl} viewUrl={view.viewUrl} parts={view.parts} readout={view.readout} sel={sel} selectColor={settings.selectColor} transforms={view.transforms} sceneParts={view.sceneParts} onTransformEnd={view.transformPart} switching={view.switching} /></div>
               </div>
             </div>
           )
@@ -206,7 +231,7 @@ export function MainScreen() {
                   onDoubleClick={() => setChatFrac(CHAT_DEFAULT)}
                   onKeyDown={onHandleKey}
                 />
-                <ViewportPanel live={view.live} stlUrl={view.stlUrl} parts={view.parts} readout={view.readout} sel={sel} selectColor={settings.selectColor} />
+                <ViewportPanel live={view.live} stlUrl={view.stlUrl} viewUrl={view.viewUrl} parts={view.parts} readout={view.readout} sel={sel} selectColor={settings.selectColor} transforms={view.transforms} sceneParts={view.sceneParts} onTransformEnd={view.transformPart} switching={view.switching} />
               </div>
             </>
           )}
@@ -224,6 +249,16 @@ export function MainScreen() {
         <span className="readout pf-sb-text" data-testid="save-indicator">{view.live
             ? `${view.connection === "ready" ? "Connected" : view.connection === "connecting" ? "Connecting…" : "Offline · retrying"}${view.saved ? ` · ${view.saved}` : ""}`
             : statusBar.saved}</span>
+        {view.viewing && (
+          <button className="readout pf-sb-text pf-sb-action" data-testid="viewing-banner" onClick={view.backToLatest}>
+            Viewing an earlier version · back to latest
+          </button>
+        )}
+        {view.notice && (
+          <button className="readout pf-sb-text pf-sb-notice" data-testid="notice" onClick={view.dismissNotice} title="Dismiss">
+            {view.notice}
+          </button>
+        )}
         <span className="readout pf-sb-text">
           <span data-testid="tier-chip">{statusBar.tier}</span>
           {" · "}

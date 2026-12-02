@@ -225,19 +225,71 @@ function AppearanceSection() {
   );
 }
 
+interface ConnectView {
+  url: string;
+  token: string;
+  claudeCode: string;
+  networkAccess: boolean;
+  bind: { host: string; port: number };
+  addresses: Array<{ url: string; scope: string; reachable: boolean; iface?: string }>;
+  agentPrompt: string;
+  checkedAt: number;
+}
+
+function parseConnect(j: unknown): ConnectView | null {
+  if (!isRecord(j) || typeof j.url !== "string" || typeof j.token !== "string" || typeof j.claudeCode !== "string") {
+    return null;
+  }
+  const bind = isRecord(j.bind) && typeof j.bind.host === "string" && typeof j.bind.port === "number"
+    ? { host: j.bind.host, port: j.bind.port }
+    : { host: "127.0.0.1", port: 0 };
+  const addresses = Array.isArray(j.addresses)
+    ? j.addresses.flatMap((a) =>
+      isRecord(a) && typeof a.url === "string" && typeof a.scope === "string" && typeof a.reachable === "boolean"
+        ? [{ url: a.url, scope: a.scope, reachable: a.reachable, ...(typeof a.iface === "string" ? { iface: a.iface } : {}) }]
+        : []
+    )
+    : [];
+  return {
+    url: j.url,
+    token: j.token,
+    claudeCode: j.claudeCode,
+    networkAccess: j.networkAccess === true,
+    bind,
+    addresses,
+    agentPrompt: typeof j.agentPrompt === "string" ? j.agentPrompt : "",
+    checkedAt: typeof j.checkedAt === "number" ? j.checkedAt : Date.now(),
+  };
+}
+
+/** UX-4: where agents can reach this server right now, and a prompt that teaches them PicoForge. */
 function McpSection({ live }: { live: boolean }) {
-  const [info, setInfo] = useState<{ url: string; token: string; claudeCode: string } | null>(null);
+  const [info, setInfo] = useState<ConnectView | null>(null);
   const [reveal, setReveal] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
   useEffect(() => {
     if (!live) return;
-    void apiFetch("/api/mcp/connect").then(readJson).then((j) => {
-      if (isRecord(j) && typeof j.url === "string" && typeof j.token === "string" && typeof j.claudeCode === "string") {
-        setInfo({ url: j.url, token: j.token, claudeCode: j.claudeCode });
-      }
-    }).catch(() => {});
+    let alive = true;
+    const load = () =>
+      void apiFetch("/api/mcp/connect").then(readJson).then((j) => {
+        const v = parseConnect(j);
+        if (alive && v) setInfo(v);
+      }).catch(() => {});
+    load();
+    // live: a new Wi-Fi address or a restart on another port shows up without reopening Settings
+    const t = setInterval(load, 5000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
   }, [live]);
-  const shown = info ? (reveal ? info.claudeCode : info.claudeCode.replace(info.token, "•".repeat(12))) : "";
+  const mask = (text: string) => (info && !reveal ? text.replaceAll(info.token, "•".repeat(12)) : text);
+  const prompt = info ? info.agentPrompt.replaceAll("{TOKEN}", info.token) : "";
+  const copy = (what: string, text: string) =>
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopied(what);
+      setTimeout(() => setCopied(null), 1600);
+    });
   return (
     <>
       <h2 className="pf-settings-h">MCP connections</h2>
@@ -245,9 +297,31 @@ function McpSection({ live }: { live: boolean }) {
         AI agents (Claude Code, Cursor, …) drive PicoForge over MCP; their work shows live here. Keep the
         token private: anyone holding it can run builds on this machine.
       </p>
+
+      <div className="micro-label pf-group-label">Reachable at · live</div>
+      <div className="pf-group pf-settings-card" data-testid="mcp-addresses">
+        {(info?.addresses ?? []).map((a) => (
+          <div key={a.url} className="pf-settings-row" data-testid="mcp-address" data-reachable={a.reachable}>
+            <span className="readout">{a.url}</span>
+            <span className={`readout ${a.reachable ? "pf-ok" : "pf-muted"}`}>
+              {a.scope}{a.iface ? ` · ${a.iface}` : ""} · {a.reachable ? "reachable" : "off"}
+            </span>
+          </div>
+        ))}
+        {!info && <div className="pf-settings-line readout">…</div>}
+        {info && !info.networkAccess && info.addresses.some((a) => a.scope === "network") && (
+          <p className="pf-settings-line pf-muted" data-testid="mcp-network-note">
+            Network access is off: the server listens on {info.bind.host} only. To let agents on other
+            machines connect, start PicoForge with HOST=0.0.0.0. Then anyone on your network who has the
+            token can run builds here.
+          </p>
+        )}
+        {info && <div className="pf-settings-line readout pf-muted">checked {new Date(info.checkedAt).toLocaleTimeString()}</div>}
+      </div>
+
       <div className="micro-label pf-group-label">Claude Code</div>
       <div className="pf-group pf-settings-card">
-        <code className="pf-settings-code readout" data-testid="mcp-command">{info ? shown : "…"}</code>
+        <code className="pf-settings-code readout" data-testid="mcp-command">{info ? mask(info.claudeCode) : "…"}</code>
         <div className="pf-settings-actions">
           <button className="pf-settings-btn" data-testid="mcp-reveal" onClick={() => setReveal((r) => !r)}>
             {reveal ? "Hide token" : "Reveal token"}
@@ -256,18 +330,26 @@ function McpSection({ live }: { live: boolean }) {
             className="pf-settings-btn"
             data-testid="mcp-copy"
             disabled={!info}
-            onClick={() => {
-              if (!info) return;
-              void navigator.clipboard?.writeText(info.claudeCode).then(() => setCopied(true));
-            }}
+            onClick={() => info && copy("command", info.claudeCode)}
           >
-            {copied ? "Copied" : "Copy command"}
+            {copied === "command" ? "Copied" : "Copy command"}
           </button>
         </div>
       </div>
-      <div className="micro-label pf-group-label">Endpoint</div>
+
+      <div className="micro-label pf-group-label">Prompt for the agent</div>
       <div className="pf-group pf-settings-card">
-        <div className="pf-settings-line readout">{info?.url ?? "…"} · header X-PicoForge-Token · guide picoforge://guide</div>
+        <pre className="pf-settings-code pf-settings-prompt readout" data-testid="mcp-prompt">{info ? mask(prompt) : "…"}</pre>
+        <div className="pf-settings-actions">
+          <button
+            className="pf-settings-btn"
+            data-testid="mcp-prompt-copy"
+            disabled={!info}
+            onClick={() => copy("prompt", prompt)}
+          >
+            {copied === "prompt" ? "Copied" : "Copy prompt"}
+          </button>
+        </div>
       </div>
     </>
   );

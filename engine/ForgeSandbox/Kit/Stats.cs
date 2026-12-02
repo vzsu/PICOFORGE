@@ -28,13 +28,21 @@ public static class Stats
     /// <summary>Full measurement of a voxel field. The mesh is the one exported (mshAsMesh).</summary>
     public static GeomStats Of(Ctx c, Voxels v, bool bProbeMinWall = true)
     {
+        ArgumentNullException.ThrowIfNull(v);
+        using var mesh = v.mshAsMesh();
+        return Of(c, v, mesh, bProbeMinWall);
+    }
+
+    /// <summary>Same, measuring a mesh the caller already made from <paramref name="v"/> (meshing is the slow part).</summary>
+    public static GeomStats Of(Ctx c, Voxels v, Mesh mesh, bool bProbeMinWall = true)
+    {
         ArgumentNullException.ThrowIfNull(c);
         ArgumentNullException.ThrowIfNull(v);
+        ArgumentNullException.ThrowIfNull(mesh);
         // Volume comes from the exported mesh (divergence theorem), not Voxels.CalculateProperties:
         // PicoGK 2.2.0 CalculateProperties counts enclosed cavities as solid (measured: 30x20x15 box minus a
         // fully enclosed inner box reports the full 8988 mm³; the mesh gives the correct 4420 mm³).
         v.CalculateProperties(out _, out BBox3 bbox);
-        using var mesh = v.mshAsMesh();
         var s = OfMesh(mesh);
         s.BboxMin = [bbox.vecMin.X, bbox.vecMin.Y, bbox.vecMin.Z];
         s.BboxMax = [bbox.vecMax.X, bbox.vecMax.Y, bbox.vecMax.Z];

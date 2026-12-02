@@ -56,6 +56,8 @@ export interface LivePart {
   name: string;
   material: string;
   url: string;
+  /** Compact indexed viewport mesh (PFM1); null for builds made before it existed. */
+  viewUrl: string | null;
   volumeCm3: number | null;
   massG: number | null;
   watertight: boolean | null;
@@ -65,6 +67,8 @@ export interface LiveGeometry {
   /** The run that built it (its folder holds design.cs, brief.json, part.stl). */
   runId: string | null;
   url: string;
+  /** Compact indexed viewport mesh (PFM1) of the whole part, when the build wrote one. */
+  viewUrl: string | null;
   volumeCm3: number;
   massKg: number | null;
   triangles: number;
@@ -85,6 +89,7 @@ export function parseParts(v: unknown): LivePart[] {
       name,
       material,
       url,
+      viewUrl: str(p.viewUrl),
       volumeCm3: st ? num(st.volumeCm3) : null,
       massG: st ? num(st.massG) : null,
       watertight: st && typeof st.watertight === "boolean" ? st.watertight : null,
@@ -121,6 +126,49 @@ export interface LiveState {
   savedAt: number | null;
   /** Downloadable design files of the shown part. */
   files: Array<{ name: string; url: string; bytes: number }>;
+  /** The project's scene (docs/08 §1): part transforms and visibility, live via scene.patch. */
+  scene: LiveScene | null;
+  /** Looking at an earlier build (Designs / Runs panels) instead of the latest. */
+  viewing: { runId: string } | null;
+  /** A project switch is in flight: the UI already shows the new project, data is on its way. */
+  switching: boolean;
+  /** A refused edit or similar short message for the status bar. */
+  notice: string | null;
+}
+
+/** Engine-frame transform of a part (scene_nodes.trs). */
+export interface LiveTrs {
+  t: [number, number, number];
+  r: [number, number, number, number];
+  s: [number, number, number];
+}
+
+export interface LiveScene {
+  variantId: string;
+  rev: number;
+  /** By part name (the names the viewport and the explorer use). */
+  parts: Record<string, { nodeId: string; trs: LiveTrs; visible: boolean }>;
+}
+
+const vec3 = (v: unknown): [number, number, number] | null =>
+  Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === "number") ? [v[0], v[1], v[2]] : null;
+
+function parseScene(j: unknown): LiveScene | null {
+  const sc = isRecord(j) && isRecord(j.scene) ? j.scene : null;
+  const variantId = sc ? str(sc.variantId) : null, rev = sc ? num(sc.rev) : null;
+  if (!sc || !variantId || rev === null || !Array.isArray(sc.nodes)) return null;
+  const parts: LiveScene["parts"] = {};
+  for (const n of sc.nodes) {
+    if (!isRecord(n) || !isRecord(n.trs)) continue;
+    const name = str(n.name), id = str(n.id);
+    const t = vec3(n.trs.t), s = vec3(n.trs.s);
+    const r = Array.isArray(n.trs.r) && n.trs.r.length === 4 && n.trs.r.every((x) => typeof x === "number")
+      ? [n.trs.r[0], n.trs.r[1], n.trs.r[2], n.trs.r[3]] as [number, number, number, number]
+      : null;
+    if (!name || !id || !t || !s || !r) continue;
+    parts[name] = { nodeId: id, trs: { t, r, s }, visible: n.visible !== false };
+  }
+  return { variantId, rev, parts };
 }
 
 export interface LiveRunRow {
@@ -133,6 +181,10 @@ export interface LiveRunRow {
 }
 
 const INITIAL: LiveState = {
+  scene: null,
+  viewing: null,
+  switching: false,
+  notice: null,
   connection: "connecting",
   engine: "unknown",
   messages: [],
@@ -303,6 +355,7 @@ export function reduce(s: LiveState, ev: WsEvent, now = Date.now()): LiveState {
         geometry: {
           runId: str(ev.runId),
           url,
+          viewUrl: str(ev.viewUrl),
           volumeCm3: vol,
           massKg: massKgOf(vol, parts, s.brief?.material),
           triangles: num(st.triangles) ?? 0,
@@ -355,6 +408,24 @@ export function fromHistory(body: unknown): { messages: LiveMessage[]; brief: Li
 /** Views an agent may ask for (ViewportCaptureRequestEvent.view). */
 export type CaptureView = "iso" | "front" | "top" | "right" | "current";
 type CaptureFn = (view: CaptureView) => Promise<string | null>;
+
+/** A saved part (latest-part / runs/:id/part answer) as viewport geometry. */
+function geometryOf(p: Record<string, unknown>): LiveGeometry | null {
+  const st = isRecord(p.stats) ? p.stats : null;
+  const url = str(p.url), vol = st ? num(st.volumeCm3) : null;
+  if (!st || !url || vol === null) return null;
+  const parts = parseParts(p.parts);
+  return {
+    runId: str(p.runId),
+    url,
+    viewUrl: str(p.viewUrl),
+    volumeCm3: vol,
+    massKg: massKgOf(vol, parts, str(st.material)),
+    triangles: num(st.triangles) ?? 0,
+    watertight: st.watertight === true,
+    parts,
+  };
+}
 
 function parseFiles(v: unknown): LiveState["files"] {
   return Array.isArray(v)
@@ -441,13 +512,8 @@ class LiveSession {
 
   /** Switch the window to a project (null: the first one, created on first launch). */
   async openProject(projectId: string | null): Promise<void> {
-    const convId = await this.conversation(projectId);
-    const pid = this.projectOf ?? projectId;
-    const name = this.state.projects.find((p) => p.id === pid)?.name ?? "Studio";
-    this.set({
-      ...this.state,
-      projectId: pid,
-      projectName: name,
+    // UX-3: the window switches at once (name, highlight, empty viewport), then the data arrives.
+    const cleared = {
       messages: [],
       brief: null,
       geometry: null,
@@ -456,8 +522,108 @@ class LiveSession {
       savedAt: null,
       files: [],
       runs: [],
-    });
+      scene: null,
+      viewing: null,
+      notice: null,
+    };
+    if (projectId) {
+      const name = this.state.projects.find((p) => p.id === projectId)?.name ?? this.state.projectName;
+      this.set({ ...this.state, ...cleared, projectId, projectName: name, switching: true });
+    }
+    const convId = await this.conversation(projectId);
+    const pid = this.projectOf ?? projectId;
+    const name = this.state.projects.find((p) => p.id === pid)?.name ?? "Studio";
+    this.set({ ...this.state, ...cleared, projectId: pid, projectName: name, switching: true });
     await this.attach(convId);
+    this.set({ ...this.state, switching: false });
+    void this.refreshScene();
+  }
+
+  // ─── Scene: transforms, visibility, undo (docs/04 §3, docs/08 §4) ──────────────
+
+  private sceneTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Fetch the project's scene now (after a build, a switch, or another actor's edit). */
+  async refreshScene(): Promise<void> {
+    const pid = this.state.projectId;
+    if (!pid) return;
+    try {
+      const vs = await readJson(await apiFetch(`/api/projects/${pid}/variants`));
+      const v = isRecord(vs) && Array.isArray(vs.variants) && isRecord(vs.variants[0]) ? str(vs.variants[0].id) : null;
+      if (!v) return;
+      const scene = parseScene(await readJson(await apiFetch(`/api/variants/${v}/scene`)));
+      if (scene && this.state.projectId === pid) this.set({ ...this.state, scene });
+    } catch {
+      /* the scene is an enhancement; the part still shows */
+    }
+  }
+
+  /** Coalesce bursts of scene.patch (a build syncs many nodes) into one fetch. */
+  private sceneSoon(): void {
+    if (this.sceneTimer) clearTimeout(this.sceneTimer);
+    this.sceneTimer = setTimeout(() => void this.refreshScene(), 120);
+  }
+
+  private cmdSeq = 0;
+  private sendCmd(cmd: Record<string, unknown>): boolean {
+    const sc = this.state.scene;
+    if (!this.ws || !sc) return false;
+    this.ws.send({ type: "cmd", id: `c${++this.cmdSeq}`, variantId: sc.variantId, baseRev: sc.rev, cmd });
+    return true;
+  }
+
+  /** Commit a gizmo drag or a typed offset: one part.transform (undoable, seen by agents). */
+  transformPart(name: string, trs: LiveTrs): void {
+    const sc = this.state.scene, p = sc?.parts[name];
+    if (!sc || !p) {
+      this.set({ ...this.state, notice: "Moving needs separate parts (ctx.Part) in the design." });
+      return;
+    }
+    this.set({ ...this.state, scene: { ...sc, parts: { ...sc.parts, [name]: { ...p, trs } } } });
+    this.sendCmd({ t: "part.transform", nodeId: p.nodeId, trs });
+  }
+
+  /** The eye button: hide or show a part for everyone (node.hide / node.show). */
+  setPartVisible(name: string, visible: boolean): void {
+    const sc = this.state.scene, p = sc?.parts[name];
+    if (!sc || !p) return;
+    this.set({ ...this.state, scene: { ...sc, parts: { ...sc.parts, [name]: { ...p, visible } } } });
+    this.sendCmd({ t: visible ? "node.show" : "node.hide", nodeId: p.nodeId });
+  }
+
+  undo(): void {
+    const sc = this.state.scene;
+    if (sc) this.ws?.send({ type: "undo", id: `u${++this.cmdSeq}`, variantId: sc.variantId });
+  }
+
+  redo(): void {
+    const sc = this.state.scene;
+    if (sc) this.ws?.send({ type: "redo", id: `r${++this.cmdSeq}`, variantId: sc.variantId });
+  }
+
+  dismissNotice(): void {
+    if (this.state.notice) this.set({ ...this.state, notice: null });
+  }
+
+  // ─── Earlier versions (Designs / Runs panels) ───────────────────────────────
+
+  /** Show an earlier build's part; the latest comes back with backToLatest(). */
+  async viewRun(runId: string): Promise<void> {
+    const j = await readJson(await apiFetch(`/api/runs/${runId}/part`));
+    const g = isRecord(j) && isRecord(j.part) ? geometryOf(j.part) : null;
+    if (!g) {
+      this.set({ ...this.state, notice: "That run has no saved part to show." });
+      return;
+    }
+    const p = isRecord(j) && isRecord(j.part) ? j.part : null;
+    this.set({ ...this.state, geometry: g, viewing: { runId }, files: parseFiles(p?.files), savedAt: num(p?.savedAt) });
+  }
+
+  async backToLatest(): Promise<void> {
+    const conv = this.convId;
+    if (!conv) return;
+    this.set({ ...this.state, geometry: null, viewing: null });
+    await this.restorePart(conv);
   }
 
   /** The last saved part of this conversation back in the viewport (SAVE-OPEN-01). */
@@ -476,6 +642,7 @@ class LiveSession {
       geometry: {
         runId: str(p.runId),
         url,
+        viewUrl: str(p.viewUrl),
         volumeCm3: vol,
         massKg: massKgOf(vol, parts, material),
         triangles: num(st.triangles) ?? 0,
@@ -528,7 +695,16 @@ class LiveSession {
         return;
       }
       this.set(reduce(this.state, ev));
-      if (ev.type === "geometry.ready") void this.refreshFiles(ev.runId);
+      if (ev.type === "geometry.ready") {
+        void this.refreshFiles(ev.runId);
+        this.sceneSoon(); // the build registered its parts in the scene
+        if (this.state.viewing) this.set({ ...this.state, viewing: null });
+      }
+      if (ev.type === "scene.patch" && ev.variantId === this.state.scene?.variantId) this.sceneSoon();
+      if (ev.type === "cmd.reject") {
+        this.set({ ...this.state, notice: `Not applied: ${ev.message}` });
+        this.sceneSoon(); // back to what the server has
+      }
       if (ev.type === "run.status" && ["done", "failed", "cancelled"].includes(ev.state)) {
         void this.refreshRuns();
       }
@@ -536,6 +712,10 @@ class LiveSession {
       if (ev.type === "session.focus" && ev.conversationId !== this.convId) {
         this.set({
           ...this.state,
+          projectId: ev.projectId, // UX-3: the sidebar follows at once
+          projectName: ev.projectName,
+          scene: null,
+          viewing: null,
           messages: [],
           brief: null,
           geometry: null,
@@ -546,7 +726,7 @@ class LiveSession {
           runs: [],
           connection: "connecting",
         });
-        void this.loadProjects().then(() => this.attach(ev.conversationId));
+        void this.loadProjects().then(() => this.attach(ev.conversationId)).then(() => this.refreshScene());
       }
     });
     this.ws.connect();

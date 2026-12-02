@@ -75,6 +75,19 @@ public class HostIntegrationTests(ITestOutputHelper output)
         Assert.Equal("PA12", vent["material"]!.GetValue<string>());
         // the union is still exported for older clients and for whole-part checks
         Assert.True(File.Exists(r["files"]!["stl"]!.GetValue<string>()));
+
+        // ENG-VIEW-01: compact indexed viewport meshes (PFM1) for the union and every display part
+        foreach (var view in new[] { r["files"]!["view"]!.GetValue<string>(), Path.Combine(dir, "view", "top.pfm") })
+        {
+            var bytes = File.ReadAllBytes(view);
+            Assert.Equal("PFM1", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
+            uint nv = BitConverter.ToUInt32(bytes, 4), nt = BitConverter.ToUInt32(bytes, 8);
+            Assert.True(nv > 0 && nt > 0, view);
+            Assert.Equal(36L + 12L * nv + 12L * nt, bytes.LongLength);
+            Assert.True(nv < nt, "vertices are shared, not repeated per triangle");
+            var stl = new FileInfo(view.Replace(Path.Combine("view", "part.pfm"), "part.stl").Replace(Path.Combine("view", "top.pfm"), Path.Combine("parts", "top.stl")));
+            Assert.True(bytes.LongLength < stl.Length * 0.6, $"PFM {bytes.LongLength} B vs STL {stl.Length} B");
+        }
     }
 
     [Fact(DisplayName = "ENG-ISO-01 kill sandbox mid-build: host answers ping, run fails SANDBOX_CRASH")]

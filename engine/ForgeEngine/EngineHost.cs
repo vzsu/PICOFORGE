@@ -178,7 +178,8 @@ internal sealed class EngineHost : IDisposable
         Directory.CreateDirectory(outDir);
         foreach (var stale in new[] { "report.json", "error.json", "part.stl", "part.vdb" })
             File.Delete(Path.Combine(outDir, stale));
-        if (Directory.Exists(Path.Combine(outDir, "parts"))) Directory.Delete(Path.Combine(outDir, "parts"), recursive: true);
+        foreach (var sub in new[] { "parts", "view" })
+            if (Directory.Exists(Path.Combine(outDir, sub))) Directory.Delete(Path.Combine(outDir, sub), recursive: true);
         var dllPath = Path.Combine(outDir, "design.dll");
         await File.WriteAllBytesAsync(dllPath, dll.ToArray()).ConfigureAwait(false);
         var jobPath = Path.Combine(outDir, "job.json");
@@ -215,6 +216,7 @@ internal sealed class EngineHost : IDisposable
             files = new Dictionary<string, string?>
             {
                 ["stl"] = FileOrNull("part.stl"),
+                ["view"] = FileOrNull(Path.Combine("view", "part.pfm")),
                 ["vdb"] = FileOrNull("part.vdb"),
                 ["report"] = reportPath,
             },

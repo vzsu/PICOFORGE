@@ -7,7 +7,8 @@ import { z } from "zod";
 import { join } from "jsr:@std/path@^1.0.0";
 import { engineStatsSchema } from "../engine/client.ts";
 import type { GeometryPart } from "../domain/events.ts";
-import { wireParts } from "./geometry.ts";
+import { viewUrlIn, wireParts } from "./geometry.ts";
+import { prepareViewMeshes } from "./viewMesh.ts";
 
 export interface RunFile {
   name: string;
@@ -55,6 +56,8 @@ export interface LatestPart {
   savedAt: number;
   stats: { volumeCm3: number; triangles: number; watertight: boolean; material: string | null };
   files: RunFile[];
+  /** Compact indexed viewport mesh (PFM1) of the whole part, when the build wrote one. */
+  viewUrl: string | null;
   /** Separate parts of that build (empty for a single-mesh design). */
   parts: GeometryPart[];
 }
@@ -89,6 +92,12 @@ export async function latestPart(
         savedAt;
     } catch { /* keep now */ }
     const s = report.data.stats;
+    // Builds from before cached viewport meshes get them now, once (the STL is the source).
+    const runDir = join(dataDir, "runs", runId);
+    const rawParts = z.array(z.object({ name: z.string(), display: z.boolean() }).passthrough())
+      .safeParse(report.data.parts ?? []);
+    const shown = rawParts.success ? rawParts.data.filter((p) => p.display).map((p) => p.name) : [];
+    await prepareViewMeshes(runDir, shown.length > 0 ? shown : ["part"]);
     return {
       runId,
       url: stl.url,
@@ -101,6 +110,7 @@ export async function latestPart(
         material: material.success ? material.data.material : null,
       },
       files,
+      viewUrl: viewUrlIn(dataDir, runDir, "part"),
       parts: wireParts(dataDir, report.data.parts),
     };
   }

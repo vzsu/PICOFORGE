@@ -2,14 +2,14 @@
   "nodeModulesDir": "auto",
   "tasks": {
     "dev": "deno task server:dev & deno task app:dev",
-    "server:dev": "deno run --watch --env-file=.env --allow-net --allow-read --allow-write --allow-run=dotnet,forge-engine --allow-env server/main.ts",
+    "server:dev": "deno run --watch --env-file=.env --allow-net --allow-read --allow-write --allow-run=dotnet,forge-engine --allow-env --allow-sys=networkInterfaces server/main.ts",
     "app:dev": "cd app && npm run dev",
     "check": "deno fmt --check && deno lint && deno task typecheck && deno task typecheck:app && deno task test",
     "typecheck": "deno check server/main.ts server/harness/orchestrator.ts server/http/router.ts server/http/ws.ts scripts/setup.ts scripts/doctor.ts scripts/logs.ts scripts/ui_check.ts scripts/smoke_live.ts scripts/secret_scan.ts server/http/chatRun.ts scripts/smoke_mock.ts scripts/bench.ts scripts/gen_protocol.ts server/mcp/server.ts scripts/mcp_connect.ts scripts/guide_check.ts server/scene/bus.ts",
     "typecheck:app": "cd app && npm run typecheck",
     "test": "deno test --allow-read --allow-write --allow-net=127.0.0.1 --allow-env --allow-run server/harness/tests/ server/db/tests/ server/tests/ server/domain/tests/ server/http/tests/ server/engine/tests/ server/mcp/tests/ server/scene/tests/ scripts/tests/",
     "doctor": "deno run --allow-read --allow-env --allow-run --allow-sys scripts/doctor.ts",
-    "start": "cd app && npm run build && cd .. && deno run --allow-net --allow-read --allow-write --allow-run --allow-env server/main.ts",
+    "start": "cd app && npm run build && cd .. && deno run --allow-net --allow-read --allow-write --allow-run --allow-env --allow-sys=networkInterfaces server/main.ts",
     "check:engine": "dotnet build engine/PicoForge.sln -warnaserror -m:1 && dotnet test engine/PicoForge.sln --no-build",
     "e2e:visual": "npx playwright test --config=playwright.config.ts --trace off e2e/visual",
     "ui:check": "deno run --allow-run --allow-read --allow-env scripts/ui_check.ts",
@@ -63,6 +63,7 @@
     "zod": "npm:zod@^3",
     "ulid": "npm:ulid@^2",
     "@anthropic-ai/sdk": "npm:@anthropic-ai/sdk@^1.14.0",
-    "@modelcontextprotocol/sdk/": "npm:/@modelcontextprotocol/sdk@1.32.2/"
+    "@modelcontextprotocol/sdk/": "npm:/@modelcontextprotocol/sdk@1.32.2/",
+    "meshoptimizer/simplifier": "./app/node_modules/meshoptimizer/meshopt_simplifier.js"
   }
 }

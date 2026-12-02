@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from "react";
 import * as mock from "../../mock/mainScreen.ts";
-import { isLiveMode, liveSession, type LiveState, useLive } from "../../live/session.ts";
+import { isLiveMode, liveSession, type LiveState, type LiveTrs, useLive } from "../../live/session.ts";
 import type { Mode } from "../../protocol/modes.ts";
 
 export interface ChatMsgView {
@@ -78,8 +78,10 @@ export interface MainView {
   running: boolean;
   readout: ReadoutView | null;
   stlUrl: string | null;
+  /** Compact viewport mesh for stlUrl (PFM1), when the build has one. */
+  viewUrl: string | null;
   /** Separate parts of the shown build (empty: show stlUrl as one mesh). */
-  parts: Array<{ name: string; material: string; url: string; massG: number | null }>;
+  parts: Array<{ name: string; material: string; url: string; viewUrl: string | null; massG: number | null }>;
   engineOk: boolean;
   /** Connected agents: the status-bar chip. */
   agents: string;
@@ -93,7 +95,29 @@ export interface MainView {
   connection: LiveState["connection"] | "mock";
   send: (text: string, mode?: Mode) => void;
   stop: () => void;
+  /** Scene transforms by part name (engine frame); parts move to them live. */
+  transforms: ReadonlyMap<string, LiveTrs>;
+  /** Parts hidden in the scene (eye button; everyone sees the same). */
+  hidden: ReadonlySet<string>;
+  /** Parts the scene knows (moving needs them). */
+  sceneParts: ReadonlySet<string>;
+  /** Saved design versions of this project, newest first (Designs panel). */
+  designs: RunRowView[];
+  /** The run whose part is shown when it is not the latest. */
+  viewing: string | null;
+  switching: boolean;
+  notice: string | null;
+  transformPart: (name: string, trs: LiveTrs) => void;
+  togglePart: (name: string) => void;
+  undo: () => void;
+  redo: () => void;
+  viewRun: (runId: string) => void;
+  backToLatest: () => void;
+  dismissNotice: () => void;
 }
+
+const NO_TRS: ReadonlyMap<string, LiveTrs> = new Map();
+const NO_NAMES: ReadonlySet<string> = new Set();
 
 const fmtElapsed = (ms: number) => {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -123,7 +147,22 @@ const MOCK_VIEW: MainView = {
   running: true,
   readout: { ...mock.readout },
   stlUrl: null,
+  viewUrl: null,
   parts: [],
+  transforms: NO_TRS,
+  hidden: NO_NAMES,
+  sceneParts: NO_NAMES,
+  designs: [],
+  viewing: null,
+  switching: false,
+  notice: null,
+  transformPart: () => {},
+  togglePart: () => {},
+  undo: () => {},
+  redo: () => {},
+  viewRun: () => {},
+  backToLatest: () => {},
+  dismissNotice: () => {},
   engineOk: true,
   agents: String(mock.statusBar.agents),
   agentNames: ["mcp:claude-code"],
@@ -205,7 +244,9 @@ export function liveView(s: LiveState, now: number): MainView {
     running,
     readout: g ? { volumeCm3: g.volumeCm3, massKg: g.massKg, valid: g.watertight, stage: "VALIDATED" } : null,
     stlUrl: g?.url ?? null,
-    parts: g?.parts.map((p) => ({ name: p.name, material: p.material, url: p.url, massG: p.massG })) ?? [],
+    viewUrl: g?.viewUrl ?? null,
+    parts: g?.parts.map((p) => ({ name: p.name, material: p.material, url: p.url, viewUrl: p.viewUrl, massG: p.massG })) ??
+      [],
     engineOk: s.engine === "ok",
     agents: String(s.agents.length),
     agentNames: s.agents,
@@ -225,7 +266,52 @@ export function liveView(s: LiveState, now: number): MainView {
     connection: s.connection,
     send: (t, m) => liveSession.send(t, m),
     stop: () => liveSession.cancel(),
+    transforms: sceneTransforms(s),
+    hidden: sceneHidden(s),
+    sceneParts: s.scene ? new Set(Object.keys(s.scene.parts)) : NO_NAMES,
+    designs: runRows(s).filter((r) => r.state === "done"),
+    viewing: s.viewing?.runId ?? null,
+    switching: s.switching,
+    notice: s.notice,
+    transformPart: (n, trs) => liveSession.transformPart(n, trs),
+    togglePart: (n) => {
+      const p = s.scene?.parts[n];
+      if (p) liveSession.setPartVisible(n, !p.visible);
+    },
+    undo: () => liveSession.undo(),
+    redo: () => liveSession.redo(),
+    viewRun: (id) => void liveSession.viewRun(id),
+    backToLatest: () => void liveSession.backToLatest(),
+    dismissNotice: () => liveSession.dismissNotice(),
   };
+}
+
+// Memoised on the scene object: a new Map per render would re-run the viewport effects.
+let trsCache: { scene: LiveState["scene"]; map: ReadonlyMap<string, LiveTrs> } = { scene: null, map: NO_TRS };
+function sceneTransforms(s: LiveState): ReadonlyMap<string, LiveTrs> {
+  if (trsCache.scene === s.scene) return trsCache.map;
+  const map = new Map(Object.entries(s.scene?.parts ?? {}).map(([n, p]) => [n, p.trs]));
+  trsCache = { scene: s.scene, map };
+  return map;
+}
+let hiddenCache: { scene: LiveState["scene"]; set: ReadonlySet<string> } = { scene: null, set: NO_NAMES };
+function sceneHidden(s: LiveState): ReadonlySet<string> {
+  if (hiddenCache.scene === s.scene) return hiddenCache.set;
+  const set = new Set(Object.entries(s.scene?.parts ?? {}).filter(([, p]) => !p.visible).map(([n]) => n));
+  hiddenCache = { scene: s.scene, set };
+  return set;
+}
+
+function runRows(s: LiveState): RunRowView[] {
+  return s.runs.map((r) => ({
+    id: r.id,
+    short: `#${r.id.slice(-4).toLowerCase()}`,
+    state: r.state,
+    origin: r.model.startsWith("mcp:") ? r.model : "in-app",
+    when: new Date(r.startedAt).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }),
+    took: r.totalMs !== null ? fmtElapsed(r.totalMs) : "",
+    error: r.errorCode,
+  }));
 }
 
 const LIVE = isLiveMode();

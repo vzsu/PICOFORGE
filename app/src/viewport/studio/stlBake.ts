@@ -10,6 +10,8 @@ import {
   type Grid,
   type HeadBuild,
 } from "./proceduralHead.ts";
+import type { IndexedMesh } from "./meshPrep.ts";
+import { creaseNormals, weldFast } from "./meshPrep.ts";
 
 export class StlParseError extends Error {}
 
@@ -190,7 +192,7 @@ export interface PartRange {
 /** STL bytes → baked buffers, same shape as the procedural head build. */
 export function bakeStl(buf: ArrayBuffer): HeadBuild {
   const t = performance.now();
-  const { positions, indices } = weld(parseBinaryStl(buf));
+  const { positions, indices } = weldFast(parseBinaryStl(buf));
   const normals = vertexNormals(positions, indices);
   return bakeWelded(positions, normals, indices, performance.now() - t);
 }
@@ -202,9 +204,31 @@ export function bakeStl(buf: ArrayBuffer): HeadBuild {
  */
 export function bakeParts(parts: ReadonlyArray<{ name: string; stl: ArrayBuffer }>): HeadBuild & { parts: PartRange[] } {
   const t = performance.now();
-  const soups = parts.map((p) => parseBinaryStlRaw(p.stl));
-  centreSoups(soups);
-  const welded = soups.map((s) => weld(s));
+  const meshes = parts.map((p) => ({ name: p.name, mesh: weldFast(parseBinaryStlRaw(p.stl)) }));
+  return bakeMeshes(meshes, performance.now() - t);
+}
+
+/** One indexed mesh (already welded or read from PFM) → baked buffers, centred like an STL. */
+export function bakeMesh(mesh: IndexedMesh, prepMs = 0): HeadBuild {
+  const t = performance.now();
+  centreSoups([mesh.positions]);
+  const m = creaseNormals(mesh);
+  return bakeWelded(m.positions, m.normals, m.indices, prepMs + performance.now() - t);
+}
+
+/**
+ * Indexed meshes of one build's parts → one set of baked buffers plus per-part ranges. All parts
+ * share one frame; each keeps its own vertices; AO and the contact shadow see the whole assembly.
+ */
+export function bakeMeshes(
+  meshes: ReadonlyArray<{ name: string; mesh: IndexedMesh }>,
+  prepMs = 0,
+): HeadBuild & { parts: PartRange[] } {
+  const t = performance.now();
+  const parts = meshes.map((m) => ({ name: m.name }));
+  centreSoups(meshes.map((m) => m.mesh.positions));
+  // sharp edges keep sharp normals (vertices split at creases)
+  const welded = meshes.map((m) => creaseNormals(m.mesh));
   const nVert = welded.reduce((a, w) => a + w.positions.length / 3, 0);
   const nIdx = welded.reduce((a, w) => a + w.indices.length, 0);
   const positions = new Float32Array(nVert * 3);
@@ -213,7 +237,7 @@ export function bakeParts(parts: ReadonlyArray<{ name: string; stl: ArrayBuffer 
   const ranges: PartRange[] = [];
   let v0 = 0, i0 = 0;
   welded.forEach((w, k) => {
-    const n = vertexNormals(w.positions, w.indices);
+    const n = w.normals;
     positions.set(w.positions, v0 * 3);
     normals.set(n, v0 * 3);
     for (let i = 0; i < w.indices.length; i++) indices[i0 + i] = w.indices[i] + v0;
@@ -229,7 +253,7 @@ export function bakeParts(parts: ReadonlyArray<{ name: string; stl: ArrayBuffer 
     v0 += vCount;
     i0 += w.indices.length;
   });
-  return { ...bakeWelded(positions, normals, indices, performance.now() - t), parts: ranges };
+  return { ...bakeWelded(positions, normals, indices, prepMs + performance.now() - t), parts: ranges };
 }
 
 function bakeWelded(positions: Float32Array, normals: Float32Array, indices: Uint32Array, meshMs: number): HeadBuild {

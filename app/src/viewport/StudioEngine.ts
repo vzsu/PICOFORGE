@@ -15,8 +15,14 @@ import {
   Group,
   type MeshStandardMaterial,
   Points,
+  Plane,
+  SphereGeometry,
+  Line,
+  LineBasicMaterial,
   HalfFloatType,
+  LinearSRGBColorSpace,
   Matrix4,
+  MeshBasicMaterial,
   Mesh,
   NoToneMapping,
   PerspectiveCamera,
@@ -36,6 +42,7 @@ import {
   type Texture,
 } from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
 import CameraControls from "camera-controls";
 import type { HeadBuild } from "./studio/proceduralHead.ts";
 import {
@@ -91,6 +98,10 @@ export interface StudioMetrics {
   points: number;
   /** Part highlight in the selection colour. */
   highlight: "none" | "hover" | "selected";
+  /** Triangles the engine produced vs drawn after budget simplification (null before a load). */
+  prep: PrepInfo | null;
+  /** Last GPU pick cost in ms (hover/click). */
+  pickMs: number | null;
   /** Separate part meshes on screen (0 for a single-mesh design). */
   parts: number;
   hoverPart: string | null;
@@ -103,14 +114,57 @@ export interface StudioMetrics {
 export interface PartInput {
   name: string;
   material: string;
-  stl: ArrayBuffer;
+  /** Mesh bytes: PFM1 (compact, indexed; preferred) or binary STL (older builds). */
+  data: ArrayBuffer;
+  format: "pfm" | "stl";
+}
+
+/** What the worker did before baking (metrics; docs/12 budgets). */
+export interface PrepInfo {
+  trianglesIn: number;
+  trianglesOut: number;
+  simplifyMs: number;
 }
 
 interface PartView {
   name: string;
+  /** At the part's centre plus the explode offset (studio frame). */
+  anchor: Group;
+  /** The user's move/rotate/scale about that centre (what the gizmo drags). */
+  handle: Group;
+  /** Geometry in assembly coordinates, offset by −centre under the handle. */
   mesh: Mesh;
   material: MeshStandardMaterial;
   centre: Vector3;
+}
+
+/** A part transform in the engine frame (Z up, mm): scene_nodes.trs (docs/06), about the part centre. */
+export interface EngineTrs {
+  t: [number, number, number];
+  r: [number, number, number, number];
+  s: [number, number, number];
+}
+
+export type GizmoMode = "none" | "translate" | "rotate" | "scale";
+
+/** Engine frame (Z up) → studio frame (Y up) is a −90° turn about X: (x, y, z) → (x, z, −y). */
+const Q_ENGINE_TO_STUDIO = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -Math.PI / 2);
+const Q_STUDIO_TO_ENGINE = Q_ENGINE_TO_STUDIO.clone().invert();
+
+export function trsToStudio(trs: EngineTrs): { t: Vector3; q: Quaternion; s: Vector3 } {
+  const t = new Vector3(trs.t[0], trs.t[2], -trs.t[1]);
+  const q = Q_ENGINE_TO_STUDIO.clone().multiply(new Quaternion(...trs.r)).multiply(Q_STUDIO_TO_ENGINE);
+  return { t, q, s: new Vector3(trs.s[0], trs.s[2], trs.s[1]) };
+}
+
+export function trsFromStudio(t: Vector3, q: Quaternion, s: Vector3): EngineTrs {
+  const qe = Q_STUDIO_TO_ENGINE.clone().multiply(q).multiply(Q_ENGINE_TO_STUDIO).normalize();
+  const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
+  return {
+    t: [r6(t.x), r6(-t.z), r6(t.y)],
+    r: [r6(qe.x), r6(qe.y), r6(qe.z), r6(qe.w)],
+    s: [r6(s.x), r6(s.z), r6(s.y)],
+  };
 }
 
 interface PartRangeMsg {
@@ -120,6 +174,16 @@ interface PartRangeMsg {
   iStart: number;
   iCount: number;
   volumeCm3: number;
+}
+
+function prepInfo(x: unknown): PrepInfo | null {
+  if (typeof x !== "object" || x === null || !("prep" in x)) return null;
+  const p = x.prep;
+  if (
+    typeof p === "object" && p !== null && "trianglesIn" in p && typeof p.trianglesIn === "number" &&
+    "trianglesOut" in p && typeof p.trianglesOut === "number" && "simplifyMs" in p && typeof p.simplifyMs === "number"
+  ) return { trianglesIn: p.trianglesIn, trianglesOut: p.trianglesOut, simplifyMs: p.simplifyMs };
+  return null;
 }
 
 function partRanges(x: unknown): PartRangeMsg[] | null {
@@ -144,6 +208,12 @@ export interface StudioCallbacks {
   onMode?: (mode: RenderMode) => void;
   /** A part finished loading (procedural head or an engine STL). */
   onPart?: (info: { volumeCm3: number; triangles: number; bakeMs: number }) => void;
+  /** While dragging the gizmo: the part's offset from where the drag started (engine frame, mm / deg). */
+  onTransformLive?: (name: string, delta: { dx: number; dy: number; dz: number; deg: number }) => void;
+  /** Gizmo released: the part's new transform (engine frame), to commit as one part.transform. */
+  onTransformEnd?: (name: string, trs: EngineTrs) => void;
+  /** Measure tool: the distance between the two picked points changed (null = cleared). */
+  onMeasure?: (m: { mm: number; a: [number, number, number]; b: [number, number, number] } | null) => void;
 }
 
 export interface StudioOptions {
@@ -220,8 +290,13 @@ export class StudioEngine {
     triangles: 0, vertices: 0, drawCalls: 0, renderScale: 1, pixelRatio: 1, accumFrames: 0,
     interactiveFrames: 0, frameMsP50: null, frameMsP95: null, volumeCm3: null, errorCode: null,
     renderStyle: "studio", points: 0, highlight: "none", parts: 0, hoverPart: null, selectedPart: null,
-    explode: 0,
+    explode: 0, prep: null, pickMs: null,
   };
+  /** Picking scene: id-coloured meshes sharing the visible parts' geometry (GPU picking). */
+  private readonly pickScene = new Scene();
+  private pickMeshes: Array<{ mesh: Mesh; source: Mesh; material: MeshBasicMaterial }> = [];
+  private pickRT: WebGLRenderTarget | null = null;
+  private readonly pickPx = new Uint8Array(4);
   /** Separate part meshes (empty for a single-mesh design, which uses `part`). */
   private partViews: PartView[] = [];
   private readonly partsGroup = new Group();
@@ -298,11 +373,19 @@ export class StudioEngine {
 
   /** Bake and show an engine STL (binary, Z-up, mm). Replaces the current part. */
   loadStl(stl: ArrayBuffer): void {
+    this.loadMesh(stl, "stl");
+  }
+
+  /**
+   * Bake and show one engine mesh. PFM1 is preferred (indexed, no welding); either way the worker
+   * simplifies it to the T0 triangle budget before baking. Replaces the current part.
+   */
+  loadMesh(data: ArrayBuffer, format: "pfm" | "stl"): void {
     if (this.disposed) return;
     this.pendingMaterials = new Map();
     const w = new Worker(new URL("./studio/stlWorker.ts", import.meta.url), { type: "module" });
     this.attachWorker(w);
-    w.postMessage({ stl }, [stl]);
+    w.postMessage({ meshes: [{ name: "result", format, data }], multi: false }, [data]);
   }
 
   /**
@@ -315,16 +398,18 @@ export class StudioEngine {
     const w = new Worker(new URL("./studio/stlWorker.ts", import.meta.url), { type: "module" });
     this.attachWorker(w);
     w.postMessage(
-      { parts: parts.map((p) => ({ name: p.name, stl: p.stl })) },
-      parts.map((p) => p.stl),
+      { meshes: parts.map((p) => ({ name: p.name, format: p.format, data: p.data })), multi: true },
+      parts.map((p) => p.data),
     );
   }
 
   /** Hide the named parts (explorer eye button); the rest stay visible. */
   setHiddenParts(names: ReadonlySet<string>): void {
+    this.hiddenNames = new Set(names);
     for (const p of this.partViews) p.mesh.visible = !names.has(p.name);
     this.input();
   }
+  private hiddenNames = new Set<string>();
 
   /** Names of the separate parts on screen, in build order (empty for a single mesh). */
   get partNames(): string[] {
@@ -352,16 +437,16 @@ export class StudioEngine {
         : near(p)
         ? new Vector3()
         : p.centre.clone().sub(c).multiplyScalar(1.6);
-      p.mesh.position.copy(d.multiplyScalar(this.explode));
+      p.anchor.position.copy(p.centre).add(d.multiplyScalar(this.explode));
     });
     // Nothing goes through the floor: raise the whole set so the lowest part rests on y = 0.
-    if (this.partViews.length > 0) {
+    if (this.partViews.length > 0 && this.explode > 0) {
       const low = new Box3();
       for (const p of this.partViews) {
-        p.mesh.updateMatrixWorld();
+        p.anchor.updateMatrixWorld(true);
         low.expandByObject(p.mesh);
       }
-      if (low.min.y < 0) for (const p of this.partViews) p.mesh.position.y -= low.min.y;
+      if (low.min.y < 0) for (const p of this.partViews) p.anchor.position.y -= low.min.y;
     }
     // Keep every part in frame: fit the camera to the exploded bounds (direction kept).
     if (refit && Math.abs(before - this.explode) > 1e-6) {
@@ -629,14 +714,71 @@ export class StudioEngine {
     if (!this.part || this.disposed) return null;
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
     if (w < 2 || h < 2) return null;
-    this.raycaster.setFromCamera(new Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1), this.camera);
-    if (this.partViews.length > 0 && this.partsGroup.visible) {
-      const hits = this.raycaster.intersectObjects(this.partViews.map((p) => p.mesh), false);
-      const hit = hits[0]?.object;
-      return hit ? this.partViews.find((p) => p.mesh === hit)?.name ?? null : null;
+    const multi = this.partViews.length > 0 && this.partsGroup.visible;
+    const id = this.gpuPick(x, y, w, h);
+    if (id === null) {
+      // No GPU readback (context trouble): fall back to a CPU raycast.
+      this.raycaster.setFromCamera(new Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1), this.camera);
+      if (multi) {
+        const hit = this.raycaster.intersectObjects(this.partViews.map((p) => p.mesh), false)[0]?.object;
+        return hit ? this.partViews.find((p) => p.mesh === hit)?.name ?? null : null;
+      }
+      return this.raycaster.intersectObject(this.part, false).length > 0 ? "result" : null;
     }
-    if (!this.raycaster.ray.intersectsSphere(this.partSphere)) return null;
-    return this.raycaster.intersectObject(this.part, false).length > 0 ? "result" : null;
+    if (id === 0) return null;
+    return multi ? this.partViews[id - 1]?.name ?? null : "result";
+  }
+
+  /**
+   * GPU picking: render the id-coloured pick scene for the one pixel under the cursor into a 1×1
+   * target and read it back. Cost is one tiny draw, independent of triangle count (a CPU raycast
+   * over a 700 k-triangle part took milliseconds per hover). 0 = background, k = part k (1-based).
+   */
+  private gpuPick(x: number, y: number, w: number, h: number): number | null {
+    const t0 = performance.now();
+    const gl = this.renderer.getContext();
+    if (gl.isContextLost()) return null;
+    const multi = this.partViews.length > 0 && this.partsGroup.visible;
+    const sources = multi ? this.partViews.map((p) => p.mesh) : this.part ? [this.part] : [];
+    if (this.pickMeshes.length !== sources.length || this.pickMeshes.some((p, i) => p.source !== sources[i])) {
+      for (const p of this.pickMeshes) {
+        this.pickScene.remove(p.mesh);
+        p.material.dispose();
+      }
+      this.pickMeshes = sources.map((source, i) => {
+        // ids are exact bytes: a linear colour is written to the 8-bit target unconverted
+        const material = new MeshBasicMaterial();
+        material.color.setRGB((i + 1) / 255, 0, 0, LinearSRGBColorSpace);
+        const mesh = new Mesh(source.geometry, material);
+        mesh.matrixAutoUpdate = false;
+        this.pickScene.add(mesh);
+        return { mesh, source, material };
+      });
+    }
+    for (const p of this.pickMeshes) {
+      p.source.updateWorldMatrix(true, false);
+      p.mesh.matrix.copy(p.source.matrixWorld);
+      p.mesh.matrixWorld.copy(p.source.matrixWorld);
+      p.mesh.visible = p.source.visible || (!multi && p.source === this.part);
+    }
+    this.pickRT ??= new WebGLRenderTarget(1, 1);
+    const clear = this.renderer.getClearColor(new Color()), alpha = this.renderer.getClearAlpha();
+    try {
+      this.camera.setViewOffset(w, h, Math.floor(x), Math.floor(y), 1, 1);
+      this.renderer.setRenderTarget(this.pickRT);
+      this.renderer.setClearColor(0x000000, 0);
+      this.renderer.clear();
+      this.renderer.render(this.pickScene, this.camera);
+      this.renderer.readRenderTargetPixels(this.pickRT, 0, 0, 1, 1, this.pickPx);
+    } catch {
+      return null;
+    } finally {
+      this.renderer.setRenderTarget(null);
+      this.renderer.setClearColor(clear, alpha);
+      this.camera.clearViewOffset();
+    }
+    this.metrics.pickMs = performance.now() - t0;
+    return this.pickPx[3] === 0 ? 0 : this.pickPx[0];
   }
 
   /** Is any part under this point (CSS px relative to the canvas)? */
@@ -685,6 +827,9 @@ export class StudioEngine {
     this.controls.dispose();
     this.part?.geometry.dispose();
     this.clearPartViews();
+    for (const p of this.pickMeshes) p.material.dispose();
+    this.pickRT?.dispose();
+    this.gizmo?.dispose();
     for (const d of this.partDisposables) d.dispose();
     for (const d of this.disposables) d.dispose();
     this.accRT?.dispose();
@@ -706,13 +851,261 @@ export class StudioEngine {
   // ─── Build result ────────────────────────────────────────────────────────────
 
   private clearPartViews(): void {
+    this.gizmo?.detach();
     for (const p of this.partViews) {
-      this.partsGroup.remove(p.mesh);
+      this.partsGroup.remove(p.anchor);
       p.mesh.geometry.dispose();
       p.material.dispose();
     }
     this.partViews = [];
     this.metrics.parts = 0;
+  }
+
+  /**
+   * Show nothing (a project switch, a project without parts): parts, floor and looks go, the
+   * camera stays. The next load fills the view again.
+   */
+  clear(): void {
+    if (this.disposed) return;
+    this.worker?.terminate();
+    this.worker = null;
+    this.clearPartViews();
+    this.clearMeasure();
+    for (const o of [this.part, this.floor, this.xray, this.dust]) if (o) this.scene.remove(o);
+    this.part?.geometry.dispose();
+    this.part = null;
+    this.floor = null;
+    this.xray = null;
+    this.dust = null;
+    this.studioMat = null;
+    this.fieldMat = null;
+    for (const d of this.partDisposables) d.dispose();
+    this.partDisposables = [];
+    this.metrics.triangles = 0;
+    this.metrics.vertices = 0;
+    this.metrics.volumeCm3 = null;
+    this.setMode("loading");
+    this.input();
+  }
+
+  // ─── Part transforms (docs/08 §4.2) ───────────────────────────────────────────
+
+  /** Last known transform per part (engine frame), applied to new meshes as they load. */
+  private partTrs = new Map<string, EngineTrs>();
+
+  private applyTrs(p: PartView, trs: EngineTrs): void {
+    const s = trsToStudio(trs);
+    p.handle.position.copy(s.t);
+    p.handle.quaternion.copy(s.q);
+    p.handle.scale.copy(s.s);
+  }
+
+  /** The scene's transforms (scene.patch from any actor): parts move to them at once. */
+  setPartTransforms(map: ReadonlyMap<string, EngineTrs>): void {
+    this.partTrs = new Map(map);
+    if (this.gizmoDragging) return; // the user's drag wins until release
+    for (const p of this.partViews) {
+      const trs = map.get(p.name);
+      if (trs) this.applyTrs(p, trs);
+      else {
+        p.handle.position.set(0, 0, 0);
+        p.handle.quaternion.identity();
+        p.handle.scale.set(1, 1, 1);
+      }
+    }
+    this.input();
+  }
+
+  private gizmo: TransformControls | null = null;
+  private gizmoDragging = false;
+  private gizmoStart: { t: Vector3; q: Quaternion } | null = null;
+  private gizmoSnap = { translate: 1, rotateDeg: 15, scale: 0.05 };
+  private gizmoTarget: string | null = null;
+
+  /**
+   * Show the move / rotate / scale gizmo on a part (null or "none" hides it). Snapping: translate
+   * in mm, rotate in degrees, scale as a fraction; null turns that snap off (docs/08 §4.2).
+   */
+  setGizmo(mode: GizmoMode, partName: string | null): void {
+    const view = partName ? this.partViews.find((p) => p.name === partName) : undefined;
+    if (mode === "none" || !view) {
+      this.gizmo?.detach();
+      this.gizmoTarget = null;
+      this.input();
+      return;
+    }
+    if (!this.gizmo) {
+      const g = new TransformControls(this.camera, this.canvas);
+      g.setSize(0.9);
+      g.addEventListener("dragging-changed", (e) => {
+        const dragging = e.value === true;
+        this.gizmoDragging = dragging;
+        this.controls.enabled = !dragging; // the camera must not orbit while a part is dragged
+        const target = this.partViews.find((p) => p.name === this.gizmoTarget);
+        if (!target) return;
+        if (dragging) {
+          this.gizmoStart = { t: target.handle.position.clone(), q: target.handle.quaternion.clone() };
+        } else {
+          const trs = trsFromStudio(target.handle.position, target.handle.quaternion, target.handle.scale);
+          this.partTrs.set(target.name, trs);
+          this.cb.onTransformEnd?.(target.name, trs);
+          this.gizmoStart = null;
+        }
+      });
+      g.addEventListener("objectChange", () => {
+        const target = this.partViews.find((p) => p.name === this.gizmoTarget);
+        if (target && this.gizmoStart) {
+          const d = target.handle.position.clone().sub(this.gizmoStart.t);
+          const deg = (target.handle.quaternion.angleTo(this.gizmoStart.q) * 180) / Math.PI;
+          this.cb.onTransformLive?.(target.name, { dx: d.x, dy: -d.z, dz: d.y, deg });
+        }
+        this.input();
+      });
+      g.addEventListener("change", () => this.input());
+      this.scene.add(g.getHelper());
+      this.gizmo = g;
+    }
+    this.gizmo.setMode(mode);
+    this.applySnap();
+    if (this.gizmo.object !== view.handle) this.gizmo.attach(view.handle);
+    this.gizmoTarget = view.name;
+    this.input();
+  }
+
+  /** The pointer is on a gizmo handle (or dragging it): clicks there are not selections. */
+  gizmoHot(): boolean {
+    return !!this.gizmo && this.gizmoTarget !== null && (this.gizmoDragging || this.gizmo.axis !== null);
+  }
+
+  /** Snapping: fine = Shift (0.1 mm, 1°), off = Ctrl, else 1 mm / 15° (docs/08 §4.2). */
+  setSnapping(level: "normal" | "fine" | "off"): void {
+    this.gizmoSnap = level === "off"
+      ? { translate: 0, rotateDeg: 0, scale: 0 }
+      : level === "fine"
+      ? { translate: 0.1, rotateDeg: 1, scale: 0.01 }
+      : { translate: 1, rotateDeg: 15, scale: 0.05 };
+    this.applySnap();
+  }
+
+  /** Gizmo axes along the world or along the part (Q toggles, docs/08 §4.2). */
+  setGizmoSpace(space: "world" | "local"): void {
+    this.gizmo?.setSpace(space);
+    this.input();
+  }
+
+  private applySnap(): void {
+    if (!this.gizmo) return;
+    const s = this.gizmoSnap;
+    this.gizmo.setTranslationSnap(s.translate || null);
+    this.gizmo.setRotationSnap(s.rotateDeg ? (s.rotateDeg * Math.PI) / 180 : null);
+    this.gizmo.setScaleSnap(s.scale || null);
+  }
+
+  /** Set a part's offset exactly (numeric entry), keeping its rotation and scale. Engine frame, mm. */
+  setPartOffset(name: string, t: [number, number, number]): EngineTrs | null {
+    const p = this.partViews.find((v) => v.name === name);
+    if (!p) return null;
+    p.handle.position.set(t[0], t[2], -t[1]);
+    const trs = trsFromStudio(p.handle.position, p.handle.quaternion, p.handle.scale);
+    this.partTrs.set(name, trs);
+    this.input();
+    return trs;
+  }
+
+  /** A part's current transform (engine frame), or null. */
+  partTransform(name: string): EngineTrs | null {
+    const p = this.partViews.find((v) => v.name === name);
+    return p ? trsFromStudio(p.handle.position, p.handle.quaternion, p.handle.scale) : null;
+  }
+
+  // ─── Section (docs/02 §5 tools) ───────────────────────────────────────────────
+
+  private sectionPlane: Plane | null = null;
+
+  /**
+   * Cut every part with a horizontal plane at `frac` of the part height (0 = floor, 1 = top);
+   * null removes the cut. Shows wall thicknesses and inner channels.
+   */
+  setSection(frac: number | null): void {
+    const mats = [this.studioMat, this.fieldMat, ...this.partViews.map((p) => p.material)]
+      .filter((m): m is MeshStandardMaterial => m !== null);
+    if (frac === null) {
+      this.sectionPlane = null;
+      this.renderer.localClippingEnabled = false;
+      for (const m of mats) m.clippingPlanes = null;
+    } else {
+      const box = new Box3();
+      if (this.partViews.length > 0) for (const p of this.partViews) box.expandByObject(p.mesh);
+      else if (this.part) box.expandByObject(this.part);
+      const y = box.min.y + (box.max.y - box.min.y) * Math.min(1, Math.max(0, frac));
+      this.sectionPlane ??= new Plane(new Vector3(0, -1, 0), y);
+      this.sectionPlane.constant = y;
+      this.renderer.localClippingEnabled = true;
+      for (const m of mats) {
+        m.clippingPlanes = [this.sectionPlane];
+        m.clipShadows = true;
+        m.side = 2; // DoubleSide: the inside walls show through the cut
+      }
+    }
+    for (const m of mats) m.needsUpdate = true;
+    this.input();
+  }
+
+  // ─── Measure (two points, mm) ─────────────────────────────────────────────────
+
+  private measurePts: Vector3[] = [];
+  private measureObjs: Array<Mesh | Line> = [];
+
+  private clearMeasure(): void {
+    for (const o of this.measureObjs) {
+      this.scene.remove(o);
+      o.geometry.dispose();
+      const m = o.material;
+      if (!Array.isArray(m)) m.dispose();
+    }
+    this.measureObjs = [];
+    this.measurePts = [];
+  }
+
+  /** The surface point under the cursor (CPU raycast once per click; GPU picking only gives ids). */
+  surfacePoint(x: number, y: number): Vector3 | null {
+    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    if (w < 2 || h < 2) return null;
+    this.raycaster.setFromCamera(new Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1), this.camera);
+    const targets = this.partViews.length > 0 ? this.partViews.filter((p) => p.mesh.visible).map((p) => p.mesh) : this.part ? [this.part] : [];
+    const hit = this.raycaster.intersectObjects(targets, false)[0];
+    return hit ? hit.point.clone() : null;
+  }
+
+  /** Measure tool click: first point, second point (distance), third starts over. */
+  measureAt(x: number, y: number): void {
+    const p = this.surfacePoint(x, y);
+    if (!p) return;
+    if (this.measurePts.length >= 2) this.clearMeasure();
+    this.measurePts.push(p);
+    const r = Math.max(0.4, this.partSphere.radius * 0.012);
+    const dot = new Mesh(new SphereGeometry(r, 12, 8), new MeshBasicMaterial({ color: this.selectColor, depthTest: false }));
+    dot.position.copy(p);
+    dot.renderOrder = 10;
+    this.scene.add(dot);
+    this.measureObjs.push(dot);
+    if (this.measurePts.length === 2) {
+      const [a, b] = this.measurePts;
+      const line = new Line(new BufferGeometry().setFromPoints([a, b]), new LineBasicMaterial({ color: this.selectColor, depthTest: false }));
+      line.renderOrder = 10;
+      this.scene.add(line);
+      this.measureObjs.push(line);
+      const toEngine = (v: Vector3): [number, number, number] => [v.x, -v.z, v.y];
+      this.cb.onMeasure?.({ mm: a.distanceTo(b), a: toEngine(a), b: toEngine(b) });
+    }
+    this.input();
+  }
+
+  /** Leave the measure tool: markers go. */
+  endMeasure(): void {
+    this.clearMeasure();
+    this.cb.onMeasure?.(null);
+    this.input();
   }
 
   /** One mesh per part over views of the combined baked buffers (no copies except rebased indices). */
@@ -742,9 +1135,17 @@ export class StudioEngine {
       material.roughness = look.roughness;
       const mesh = new Mesh(g, material);
       mesh.name = r.name;
-      this.partsGroup.add(mesh);
       const centre = (g.boundingBox ?? new Box3()).getCenter(new Vector3());
-      this.partViews.push({ name: r.name, mesh, material, centre });
+      const anchor = new Group(), handle = new Group();
+      anchor.position.copy(centre);
+      mesh.position.copy(centre).negate();
+      handle.add(mesh);
+      anchor.add(handle);
+      this.partsGroup.add(anchor);
+      const view: PartView = { name: r.name, anchor, handle, mesh, material, centre };
+      this.partViews.push(view);
+      const trs = this.partTrs.get(r.name);
+      if (trs) this.applyTrs(view, trs);
     }
     this.metrics.parts = this.partViews.length;
   }
@@ -780,7 +1181,10 @@ export class StudioEngine {
     this.part = new Mesh(geom, material);
     this.scene.add(this.part);
     if (!this.partsGroup.parent) this.scene.add(this.partsGroup);
-    if (ranges && ranges.length > 0) this.buildPartViews(geom, ranges, brush);
+    if (ranges && ranges.length > 0) {
+      this.buildPartViews(geom, ranges, brush);
+      for (const p of this.partViews) p.mesh.visible = !this.hiddenNames.has(p.name);
+    }
 
     const box = geom.boundingBox ?? new Box3();
     box.getBoundingSphere(this.partSphere);
@@ -807,6 +1211,7 @@ export class StudioEngine {
 
     this.metrics.buildMs = data.totalMs;
     this.metrics.bakeTimings = data.timings;
+    this.metrics.prep = prepInfo(data);
     this.metrics.triangles = data.indices.length / 3;
     this.metrics.vertices = data.positions.length / 3;
     this.metrics.volumeCm3 = data.volumeCm3;

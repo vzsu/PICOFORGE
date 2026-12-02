@@ -1,7 +1,7 @@
 // Chat column (docs/02 §4): tabs, messages, brief, live status line, floating composer.
 // Renders the MainView (mock or live); the accent appears only while a run is live.
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { DotGlyph } from "./Icons.tsx";
 import { chatTabs, composerPlaceholder, MODE_ESTIMATE, MODES, type ChatTab, type Mode } from "../../mock/mainScreen.ts";
 import type { MainView, StatusView } from "./view.ts";
@@ -79,6 +79,36 @@ function StatusLine({ status }: { status: StatusView }) {
   );
 }
 
+/**
+ * The message history. Memoised on the messages array: the 1 s run clock and status updates
+ * re-render the column, but a long history is only re-rendered when a message changes.
+ */
+const MessageList = memo(function MessageList({ messages }: { messages: MainView["messages"] }) {
+  return (
+    <>
+      {messages.map((m) =>
+          m.role === "user"
+            ? (
+              <div key={m.id} className="pf-user" data-testid="msg-user" data-origin={m.origin}>
+                {m.origin && <div className="pf-origin readout" data-testid="msg-origin">via {m.origin.replace(/^mcp:/, "")}</div>}
+                <div className="pf-bubble">{m.text}</div>
+                <div className="pf-time readout">{m.time}</div>
+              </div>
+            )
+            : (
+              <div key={m.id} className="pf-assistant" data-testid="msg-assistant" data-origin={m.origin}>
+                <div className="pf-assistant-label micro-label">
+                  <DotGlyph /> {m.origin ? m.origin.replace(/^mcp:/, "").toUpperCase() : "PICOFORGE"}
+                  {m.origin && <span className="pf-origin readout" data-testid="msg-origin">MCP</span>}
+                </div>
+                {m.text.split("\n\n").filter(Boolean).map((p, i) => <p key={i} className="pf-prose">{p}</p>)}
+              </div>
+            )
+        )}
+    </>
+  );
+});
+
 export function ChatColumn({ view }: { view: MainView }) {
   const [tab, setTab] = useState<ChatTab>("Chat");
   const [mode, setMode] = useState<Mode>("deep");
@@ -88,7 +118,8 @@ export function ChatColumn({ view }: { view: MainView }) {
   useEffect(() => {
     const t = threadRef.current;
     if (t && view.live) t.scrollTop = t.scrollHeight;
-  }, [view.live, view.messages, view.brief, view.status]);
+    // not on every status tick: the run clock changes each second and would force a layout each time
+  }, [view.live, view.messages, view.brief, view.status.kind]);
 
   const submit = () => {
     if (!draft.trim()) return;
@@ -114,25 +145,7 @@ export function ChatColumn({ view }: { view: MainView }) {
       </div>
 
       <div className="pf-thread" data-testid="thread" ref={threadRef}>
-        {view.messages.map((m) =>
-          m.role === "user"
-            ? (
-              <div key={m.id} className="pf-user" data-testid="msg-user" data-origin={m.origin}>
-                {m.origin && <div className="pf-origin readout" data-testid="msg-origin">via {m.origin.replace(/^mcp:/, "")}</div>}
-                <div className="pf-bubble">{m.text}</div>
-                <div className="pf-time readout">{m.time}</div>
-              </div>
-            )
-            : (
-              <div key={m.id} className="pf-assistant" data-testid="msg-assistant" data-origin={m.origin}>
-                <div className="pf-assistant-label micro-label">
-                  <DotGlyph /> {m.origin ? m.origin.replace(/^mcp:/, "").toUpperCase() : "PICOFORGE"}
-                  {m.origin && <span className="pf-origin readout" data-testid="msg-origin">MCP</span>}
-                </div>
-                {m.text.split("\n\n").filter(Boolean).map((p, i) => <p key={i} className="pf-prose">{p}</p>)}
-              </div>
-            )
-        )}
+        <MessageList messages={view.messages} />
 
         {view.brief && (
           <div className="pf-brief" data-testid="brief-card">

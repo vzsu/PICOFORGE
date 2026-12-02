@@ -171,6 +171,8 @@ export const GeometryPart = z.object({
   material: z.string(),
   display: z.boolean(),
   url: z.string().nullable(),
+  /** Compact indexed mesh for the viewport (PFM1); null for builds before it existed. */
+  viewUrl: z.string().nullable().optional(),
   op: z.enum(["union", "subtract", "intersect"]).nullable(),
   inputs: z.array(z.string()),
   reads: z.array(z.string()),
@@ -194,6 +196,8 @@ export const GeometryReadyEvent = withSeq({
   url: z.string(),
   format: z.enum(["glb", "stl"]),
   stats: GeometryStats,
+  /** Compact indexed mesh of the whole part for the viewport (PFM1); STL stays for downloads. */
+  viewUrl: z.string().optional(),
   /** Separate parts of the build; absent for single-mesh designs (no ctx.Part). */
   parts: z.array(GeometryPart).max(64).optional(),
 });

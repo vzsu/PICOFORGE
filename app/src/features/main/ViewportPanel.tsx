@@ -4,19 +4,33 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "./Icons.tsx";
-import { type RenderMode, type RenderStyle, StudioEngine, type StudioMetrics, type StudioView } from "../../viewport/StudioEngine.ts";
+import {
+  type EngineTrs,
+  type GizmoMode,
+  type RenderMode,
+  type RenderStyle,
+  StudioEngine,
+  type StudioMetrics,
+  type StudioView,
+} from "../../viewport/StudioEngine.ts";
 import type { ReadoutView } from "./view.ts";
 import type { PartSelection } from "./Explorer.tsx";
 import { type CaptureView, liveSession } from "../../live/session.ts";
 
-const TOOLS: ReadonlyArray<{ id: string; icon: IconName; label: string }> = [
-  { id: "select", icon: "select", label: "Select" },
-  { id: "move", icon: "move", label: "Move (W)" },
-  { id: "rotate", icon: "rotate", label: "Rotate (E)" },
+type Tool = "select" | "move" | "rotate" | "scale" | "section" | "measure";
+
+const TOOLS: ReadonlyArray<{ id: Tool | "capture"; icon: IconName; label: string }> = [
+  { id: "select", icon: "select", label: "Select (V)" },
+  { id: "move", icon: "move", label: "Move (W) · snap 1 mm, Shift 0.1 mm, Ctrl free" },
+  { id: "rotate", icon: "rotate", label: "Rotate (E) · snap 15°, Shift 1°, Ctrl free · R scale" },
   { id: "section", icon: "section", label: "Section (S)" },
-  { id: "measure", icon: "measure", label: "Measure (M)" },
-  { id: "capture", icon: "capture", label: "Capture" },
+  { id: "measure", icon: "measure", label: "Measure (M): click two points" },
+  { id: "capture", icon: "capture", label: "Capture a PNG of the view" },
 ];
+
+const GIZMO: Partial<Record<Tool, GizmoMode>> = { move: "translate", rotate: "rotate", scale: "scale" };
+const NO_TRS: ReadonlyMap<string, EngineTrs> = new Map();
+const NO_NAMES: ReadonlySet<string> = new Set();
 
 interface PfHooks {
   metrics: () => StudioMetrics & { heapMiB: number | null };
@@ -24,6 +38,8 @@ interface PfHooks {
   resetFrameStats: () => void;
   setView: (v: StudioView) => void;
   sampleCentre: () => { chroma: number; luminance: number; pixels: number };
+  /** The part under a canvas point (CSS px), as hover/click would pick it. */
+  pick: (x: number, y: number) => string | null;
 }
 
 declare global {
@@ -49,14 +65,24 @@ function cubeTransform(e: readonly number[]): string {
 interface ViewportProps {
   /** Live mode: the engine STL to show (null until the first validated build). */
   stlUrl?: string | null;
+  /** Compact indexed mesh of the same part (PFM1); preferred over the STL when present. */
+  viewUrl?: string | null;
   /** Separate parts of that build (docs/08 §1); when present they replace the single mesh. */
-  parts?: ReadonlyArray<{ name: string; material: string; url: string; massG: number | null }>;
+  parts?: ReadonlyArray<{ name: string; material: string; url: string; viewUrl?: string | null; massG: number | null }>;
   readout: ReadoutView | null;
   live?: boolean;
   /** Hover / selection shared with the explorer; the shown part is "result" (one part per build in P0). */
   sel?: PartSelection;
   /** Settings → Appearance selection colour. */
   selectColor?: string;
+  /** Scene transforms by part name (engine frame): parts move to them live (any actor). */
+  transforms?: ReadonlyMap<string, EngineTrs>;
+  /** Parts the scene knows: only these can be moved (one part.transform per drag). */
+  sceneParts?: ReadonlySet<string>;
+  /** A drag or typed offset finished: commit it. */
+  onTransformEnd?: (name: string, trs: EngineTrs) => void;
+  /** A project switch is in flight: the old part leaves at once. */
+  switching?: boolean;
 }
 
 /** Hover hit tests at most this often: a raycast over a multi-million-triangle part costs milliseconds. */
@@ -65,7 +91,21 @@ const PART_ID = "result";
 
 const NO_PARTS: NonNullable<ViewportProps["parts"]> = [];
 
-export function ViewportPanel({ stlUrl = null, parts = NO_PARTS, readout, live = false, sel, selectColor }: ViewportProps) {
+export function ViewportPanel(
+  {
+    stlUrl = null,
+    viewUrl = null,
+    parts = NO_PARTS,
+    readout,
+    live = false,
+    sel,
+    selectColor,
+    transforms = NO_TRS,
+    sceneParts = NO_NAMES,
+    onTransformEnd,
+    switching = false,
+  }: ViewportProps,
+) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const cubeRef = useRef<HTMLDivElement>(null);
   const triadRef = useRef<SVGSVGElement>(null);
@@ -77,14 +117,23 @@ export function ViewportPanel({ stlUrl = null, parts = NO_PARTS, readout, live =
   const hasPart = live && !!stlUrl && !!readout;
   const [mode, setMode] = useState<RenderMode>("loading");
   const [ready, setReady] = useState(false);
-  const [tool, setTool] = useState("select");
+  const [tool, setTool] = useState<Tool>("select");
+  const [section, setSection] = useState(0.5);
+  const [measure, setMeasure] = useState<number | null>(null);
+  const [space, setSpace] = useState<"world" | "local">("world");
+  const [snap, setSnap] = useState<"normal" | "fine" | "off">("normal");
+  const [offset, setOffset] = useState<[string, string, string]>(["0", "0", "0"]);
+  /** Live drag readout, written straight to the DOM (no React render per pointer move). */
+  const deltaRef = useRef<HTMLSpanElement>(null);
+  const onTransformEndRef = useRef(onTransformEnd);
+  onTransformEndRef.current = onTransformEnd;
   const [accum, setAccum] = useState(0);
   // Mock-up only: render looks learned from the reference images (loading point cloud, CFD view).
   const [style, setStyle] = useState<RenderStyle>("studio");
   const [explode, setExplode] = useState(0);
   const multi = parts.length > 1;
   // One key per set of meshes: a rebuild with the same part names still reloads (new run URLs).
-  const partsKey = parts.map((p) => `${p.name}@${p.url}#${p.material}`).join("|");
+  const partsKey = parts.map((p) => `${p.name}@${p.viewUrl ?? p.url}#${p.material}`).join("|");
 
   const chooseStyle = (s: RenderStyle) => {
     if (s === style) return;
@@ -119,6 +168,19 @@ export function ViewportPanel({ stlUrl = null, parts = NO_PARTS, readout, live =
         setAccum(engine.getMetrics().accumFrames);
         if (m === "converged") setReady(true);
       },
+      onTransformLive: (_name, d) => {
+        const el = deltaRef.current;
+        if (el) {
+          el.textContent = `Δx ${d.dx.toFixed(1)}  Δy ${d.dy.toFixed(1)}  Δz ${d.dz.toFixed(1)} mm` +
+            (d.deg > 0.05 ? `  ∠ ${d.deg.toFixed(1)}°` : "");
+        }
+      },
+      onTransformEnd: (name, trs) => {
+        if (deltaRef.current) deltaRef.current.textContent = "";
+        setOffset([trs.t[0].toFixed(1), trs.t[1].toFixed(1), trs.t[2].toFixed(1)]);
+        onTransformEndRef.current?.(name, trs);
+      },
+      onMeasure: (m) => setMeasure(m ? m.mm : null),
     }, { initial: live ? "empty" : "head" });
     engineRef.current = engine;
     const ro = new ResizeObserver(() => engine.resize());
@@ -133,6 +195,7 @@ export function ViewportPanel({ stlUrl = null, parts = NO_PARTS, readout, live =
       resetFrameStats: () => engine.resetFrameStats(),
       setView: (v) => engine.setView(v),
       sampleCentre: () => engine.sampleCentre(),
+      pick: (x, y) => engine.pick(x, y),
     };
 
     // An agent's capture_viewport (docs/14 §3): wait for the newest part to finish baking, then
@@ -162,6 +225,19 @@ export function ViewportPanel({ stlUrl = null, parts = NO_PARTS, readout, live =
     // created once; listing it keeps the dependency honest without re-creating anything.
   }, [live]);
 
+  // UX-3: a project switch or a project without a part empties the view at once (no stale part).
+  useEffect(() => {
+    if (live && (switching || !stlUrl)) {
+      engineRef.current?.clear();
+      setReady(false);
+    }
+  }, [live, switching, stlUrl]);
+
+  // Scene transforms from any actor (the user's drags, an agent's transform_part, undo) apply live.
+  useEffect(() => {
+    engineRef.current?.setPartTransforms(transforms);
+  }, [transforms, partsKey]);
+
   // Live mode: fetch and bake each new validated STL (the engine keeps T0 render-on-demand rules).
   // A build with separate parts loads every part mesh and bakes them together.
   useEffect(() => {
@@ -172,12 +248,19 @@ export function ViewportPanel({ stlUrl = null, parts = NO_PARTS, readout, live =
     fetchingRef.current = true;
     const get = (url: string) =>
       fetch(url).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`HTTP ${r.status}`))));
+    // PFM1 (compact, already indexed) when the build has it; the STL otherwise.
     const job = parts.length > 0
-      ? Promise.all(parts.map((p) => get(p.url))).then((bufs) => {
-        if (!cancelled) engine.loadParts(parts.map((p, i) => ({ name: p.name, material: p.material, stl: bufs[i] })));
+      ? Promise.all(parts.map((p) => get(p.viewUrl ?? p.url))).then((bufs) => {
+        if (cancelled) return;
+        engine.loadParts(parts.map((p, i) => ({
+          name: p.name,
+          material: p.material,
+          data: bufs[i],
+          format: p.viewUrl ? "pfm" : "stl",
+        })));
       })
-      : get(stlUrl).then((buf) => {
-        if (!cancelled) engine.loadStl(buf);
+      : get(viewUrl ?? stlUrl).then((buf) => {
+        if (!cancelled) engine.loadMesh(buf, viewUrl ? "pfm" : "stl");
       });
     void job
       .catch(() => {
@@ -190,7 +273,7 @@ export function ViewportPanel({ stlUrl = null, parts = NO_PARTS, readout, live =
       cancelled = true;
     };
     // partsKey stands for `parts` (a new array every render)
-  }, [live, stlUrl, partsKey]);
+  }, [live, stlUrl, viewUrl, partsKey]);
 
   useEffect(() => {
     engineRef.current?.setExplode(explode);
@@ -215,6 +298,83 @@ export function ViewportPanel({ stlUrl = null, parts = NO_PARTS, readout, live =
     engineRef.current?.setPartHighlight(hoverId, selectedId);
   }, [hoverId, selectedId, partsKey]);
   const selectedPart = parts.find((p) => p.name === selectedId) ?? null;
+  const movable = !!selectedId && sceneParts.has(selectedId);
+
+  // Gizmo on the selected part while a transform tool is active (docs/08 §4.2)
+  useEffect(() => {
+    const g = GIZMO[tool];
+    engineRef.current?.setGizmo(g && movable ? g : "none", movable ? selectedId : null);
+    if (movable && selectedId) {
+      const t = engineRef.current?.partTransform(selectedId)?.t;
+      if (t) setOffset([t[0].toFixed(1), t[1].toFixed(1), t[2].toFixed(1)]);
+    }
+  }, [tool, movable, selectedId, partsKey]);
+  // The typed-offset fields follow the scene (undo, another actor's move)
+  useEffect(() => {
+    const t = selectedId ? transforms.get(selectedId)?.t : undefined;
+    setOffset(t ? [t[0].toFixed(1), t[1].toFixed(1), t[2].toFixed(1)] : ["0.0", "0.0", "0.0"]);
+  }, [transforms, selectedId]);
+  useEffect(() => {
+    engineRef.current?.setSnapping(snap);
+  }, [snap]);
+  useEffect(() => {
+    engineRef.current?.setGizmoSpace(space);
+  }, [space]);
+  // Section plane while the section tool is on
+  useEffect(() => {
+    engineRef.current?.setSection(tool === "section" ? section : null);
+  }, [tool, section, partsKey]);
+  // Leaving the measure tool removes its markers
+  useEffect(() => {
+    if (tool !== "measure") {
+      engineRef.current?.endMeasure();
+      setMeasure(null);
+    }
+  }, [tool]);
+
+  // Tool keys (not while typing): V select, W move, E rotate, R scale, S section, M measure, Q space;
+  // Shift = fine snapping, Ctrl = free while held.
+  useEffect(() => {
+    if (!live) return;
+    const typing = (e: KeyboardEvent) =>
+      e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+    const down = (e: KeyboardEvent) => {
+      if (e.key === "Shift") setSnap("fine");
+      if (e.key === "Control") setSnap("off");
+      if (typing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      const map: Record<string, Tool> = { v: "select", w: "move", e: "rotate", r: "scale", s: "section", m: "measure" };
+      if (map[k]) setTool(map[k]);
+      if (k === "q") setSpace((sp) => (sp === "world" ? "local" : "world"));
+      if (k === "escape") setTool("select");
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.key === "Shift" || e.key === "Control") setSnap("normal");
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+    };
+  }, [live]);
+
+  const capture = () => {
+    const png = engineRef.current?.capture("current", 1600, 1200);
+    if (!png) return;
+    const a = document.createElement("a");
+    a.href = `data:image/png;base64,${png}`;
+    a.download = `picoforge-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.png`;
+    a.click();
+  };
+
+  const applyOffset = () => {
+    if (!selectedId) return;
+    const t = offset.map((v) => Number(v)) as [number, number, number];
+    if (t.some((v) => !Number.isFinite(v))) return;
+    const trs = engineRef.current?.setPartOffset(selectedId, t);
+    if (trs) onTransformEnd?.(selectedId, trs);
+  };
 
   const pointerPos = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -225,6 +385,7 @@ export function ViewportPanel({ stlUrl = null, parts = NO_PARTS, readout, live =
     const now = performance.now();
     if (now - lastHitAt.current < HOVER_EVERY_MS) return;
     lastHitAt.current = now;
+    if (tool === "measure" || engineRef.current?.gizmoHot()) return;
     const { x, y } = pointerPos(e);
     const hit = engineRef.current?.pick(x, y) ?? null;
     if (hit !== hoverId) sel.onHover(hit);
@@ -238,6 +399,11 @@ export function ViewportPanel({ stlUrl = null, parts = NO_PARTS, readout, live =
     if (!sel || !hasPart || !d) return;
     const p = pointerPos(e);
     if (Math.hypot(p.x - d.x, p.y - d.y) > 4) return; // a drag orbits; only a click selects
+    if (tool === "measure") {
+      engineRef.current?.measureAt(p.x, p.y);
+      return;
+    }
+    if (engineRef.current?.gizmoHot()) return; // a click on a gizmo handle keeps the selection
     sel.onSelect(engineRef.current?.pick(p.x, p.y) ?? null);
   };
 
@@ -286,17 +452,82 @@ export function ViewportPanel({ stlUrl = null, parts = NO_PARTS, readout, live =
         {TOOLS.map((t) => (
           <button
             key={t.id}
-            className={`pf-tool${tool === t.id ? " is-on" : ""}`}
+            className={`pf-tool${tool === t.id || (t.id === "rotate" && tool === "scale") ? " is-on" : ""}`}
             data-testid={`tool-${t.id}`}
             aria-label={t.label}
             aria-pressed={tool === t.id}
             title={t.label}
-            onClick={() => setTool(t.id)}
+            disabled={live && !hasPart && t.id !== "select"}
+            onClick={() => (t.id === "capture" ? capture() : setTool(tool === t.id ? "select" : t.id))}
           >
             <Icon name={t.icon} size={18} />
           </button>
         ))}
       </div>
+
+      {live && hasPart && GIZMO[tool] && (
+        <div className="pf-toolpanel readout" data-testid="transform-panel">
+          {!selectedId && <span>Select a part to {tool}</span>}
+          {selectedId && !movable && (
+            <span>Moving needs separate parts: ask the agent to register them with ctx.Part</span>
+          )}
+          {movable && (
+            <>
+              <span className="pf-toolpanel-name">{selectedId?.toUpperCase()} · {tool}</span>
+              <span data-testid="snap-state">
+                snap {snap === "off" ? "off" : snap === "fine" ? "0.1 mm · 1°" : "1 mm · 15°"} · {space}
+              </span>
+              <span ref={deltaRef} data-testid="transform-delta" />
+              {tool === "move" && (
+                <form
+                  className="pf-offset"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    applyOffset();
+                  }}
+                >
+                  {(["x", "y", "z"] as const).map((ax, i) => (
+                    <label key={ax}>
+                      {ax}
+                      <input
+                        inputMode="decimal"
+                        value={offset[i]}
+                        data-testid={`offset-${ax}`}
+                        aria-label={`Offset ${ax} in mm`}
+                        onChange={(e) => {
+                          const v = e.currentTarget.value;
+                          setOffset((o) => o.map((x, j) => (j === i ? v : x)) as [string, string, string]);
+                        }}
+                      />
+                    </label>
+                  ))}
+                  <button type="submit" className="pf-settings-btn" data-testid="offset-apply">Set mm</button>
+                </form>
+              )}
+            </>
+          )}
+        </div>
+      )}
+      {live && hasPart && tool === "section" && (
+        <label className="pf-toolpanel readout" data-testid="section-panel">
+          Section height
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={Math.round(section * 100)}
+            data-testid="section-slider"
+            aria-label="Section height"
+            onChange={(e) => setSection(Number(e.currentTarget.value) / 100)}
+          />
+          {Math.round(section * 100)} %
+        </label>
+      )}
+      {live && hasPart && tool === "measure" && (
+        <div className="pf-toolpanel readout" data-testid="measure-panel">
+          {measure === null ? "Click two points on the part" : `Distance ${measure.toFixed(2)} mm`}
+        </div>
+      )}
 
       <div className="pf-viewcube" data-testid="view-cube" aria-label="View cube">
         <div className="pf-cube" ref={cubeRef}>
