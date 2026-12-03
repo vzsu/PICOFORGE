@@ -279,6 +279,7 @@ export const CadPatchEvent = withSeq({
     massG: z.number().nullable(),
     volumeCm3: z.number().nullable(),
     closed: z.boolean().nullable(),
+    visible: z.boolean(),
     viewUrl: z.string().nullable(),
   })).max(256),
 });

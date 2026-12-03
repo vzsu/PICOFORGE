@@ -8,7 +8,7 @@ import type { ServerFrame } from "../domain/events.ts";
 import { CadRpcError } from "./client.ts";
 import { auditPath, cadDir, designPath, longPath, versionsDir } from "./paths.ts";
 import { type CadActor, isReadOnly, refusedReason, scopePaths } from "./policy.ts";
-import type { CadSessions } from "./sessions.ts";
+import type { CadSession, CadSessions } from "./sessions.ts";
 import { lodPath, prepareViewMeshes } from "../http/viewMesh.ts";
 import { fileUrl } from "../http/geometry.ts";
 import { makeLogger } from "../log.ts";
@@ -72,6 +72,8 @@ const Inspect = z.object({
 
 export interface CadBodyView {
   name: string;
+  /** Hidden bodies stay listed (so they can be shown again); only visible ones get a view mesh. */
+  visible: boolean;
   material: string | null;
   massG: number | null;
   volumeCm3: number | null;
@@ -102,8 +104,11 @@ const safeName = (s: string) => s.replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 48) 
 export class CadGateway {
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly recent = new Map<string, number[]>();
-  private readonly lastRevision = new Map<string, number>();
+  /** What the current view files show: revision + the visible bodies (hiding does not bump it). */
+  private readonly lastRevision = new Map<string, string>();
   private readonly views = new Map<string, Map<string, string>>(); // project → body → view file stem
+  /** The session each project's views belong to: a new session (restart) starts a new epoch. */
+  private readonly epochs = new Map<string, { session: CadSession; epoch: string }>();
 
   constructor(private readonly deps: CadDeps) {}
 
@@ -111,10 +116,23 @@ export class CadGateway {
     return this.deps.sessions !== null;
   }
 
-  private session(projectId: string) {
-    const s = this.deps.sessions;
-    if (!s) throw new CadError("CAD_OFF", "The B-rep CAD engine is not installed (docs/16 §2).");
-    return s.get(projectId);
+  private async session(projectId: string): Promise<CadSession> {
+    const all = this.deps.sessions;
+    if (!all) throw new CadError("CAD_OFF", "The B-rep CAD engine is not installed (docs/16 §2).");
+    const s = await all.get(projectId);
+    const known = this.epochs.get(projectId);
+    if (!known || known.session !== s) {
+      // a new engine process may count revisions from the start again: views are rebuilt and
+      // named for this epoch, so neither our cache nor the browser's shows an old mesh
+      this.epochs.set(projectId, { session: s, epoch: Date.now().toString(36) });
+      this.forget(projectId);
+    }
+    return s;
+  }
+
+  private forget(projectId: string): void {
+    this.views.delete(projectId);
+    this.lastRevision.delete(projectId);
   }
 
   /** R4: one mutating call at a time per project (FIFO). */
@@ -192,15 +210,18 @@ export class CadGateway {
       redo: d.data.redo,
       timeline: d.data.timeline,
       params: d.data.params,
-      bodies: d.data.bodies.filter((b) => b.visible).map((seen) => {
-        const b = { ...seen, ...measured.get(seen.name) };
+      bodies: d.data.bodies.slice(0, 256).map((seen) => {
+        // measured numbers, but visibility from inspect_design (measure has no `visible`: its
+        // schema default would show a hidden body again)
+        const b = { ...measured.get(seen.name), ...seen };
         return {
           name: b.name,
           material: b.material ?? null,
           massG: b.mass_g ?? null,
           volumeCm3: b.volume_mm3 !== undefined ? b.volume_mm3 / 1000 : null,
           closed: b.closed ?? null,
-          viewUrl: viewUrl(views.get(b.name)),
+          visible: b.visible,
+          viewUrl: b.visible ? viewUrl(views.get(b.name)) : null,
         };
       }),
     };
@@ -243,21 +264,26 @@ export class CadGateway {
    * R10/R11: after a change, save the design, export each visible body, simplify the view meshes
    * once, and tell every window. Nothing happens when the revision did not move.
    */
-  private async afterChange(projectId: string, actor: string): Promise<CadState> {
+  private async afterChange(projectId: string, actor: string, save = true): Promise<CadState> {
     const state = await this.inspect(projectId, true);
-    if (this.lastRevision.get(projectId) === state.revision) return state;
+    const visible = state.bodies.filter((b) => b.visible).map((b) => b.name);
+    const shownKey = `${state.revision}|${JSON.stringify(visible)}`;
+    if (this.lastRevision.get(projectId) === shownKey) return state;
     const dataDir = this.deps.dataDir;
     const dir = cadDir(dataDir, projectId);
-    await this.tool(projectId, "call_command", {
-      id: "file.save",
-      params: { path: designPath(dataDir, projectId).replaceAll("\\", "/") },
-    });
+    const epoch = this.epochs.get(projectId)?.epoch ?? "0";
+    if (save) {
+      await this.tool(projectId, "call_command", {
+        id: "file.save",
+        params: { path: designPath(dataDir, projectId).replaceAll("\\", "/") },
+      });
+    }
     // one STL per visible body, named per revision so a cached view mesh is never stale
     const stems = new Map<string, string>();
     const used = new Set<string>();
     await Deno.mkdir(join(dir, "parts"), { recursive: true });
-    for (const b of state.bodies.slice(0, 64)) {
-      let stem = `${safeName(b.name)}-r${state.revision}`;
+    for (const b of state.bodies.filter((x) => x.visible).slice(0, 64)) {
+      let stem = `${safeName(b.name)}-${epoch}r${state.revision}`;
       while (used.has(stem)) stem += "_";
       used.add(stem);
       const stl = join(dir, "parts", `${stem}.stl`);
@@ -271,7 +297,7 @@ export class CadGateway {
     }
     if (stems.size > 0) await prepareViewMeshes(dir, [...stems.values()], VIEW_BUDGET);
     this.views.set(projectId, stems);
-    this.lastRevision.set(projectId, state.revision);
+    this.lastRevision.set(projectId, shownKey);
     await this.prune(dir, new Set(stems.values()));
     const fresh = await this.inspect(projectId, true);
     this.deps.emitAll({ type: "cad.patch", actor, ...fresh });
@@ -403,11 +429,38 @@ export class CadGateway {
     });
   }
 
-  /** Save and stop the session (idle, shutdown). */
-  async flush(projectId: string): Promise<void> {
-    await this.tool(projectId, "call_command", {
+  /**
+   * Open a project's design for the window: null when it has none yet (no engine started for
+   * it); otherwise its state, with view meshes made first when this session has none (restart).
+   */
+  async open(projectId: string): Promise<CadState | null> {
+    const all = this.deps.sessions;
+    if (!all) throw new CadError("CAD_OFF", "The B-rep CAD engine is not installed (docs/16 §2).");
+    let saved = false;
+    try {
+      saved = (await Deno.stat(designPath(this.deps.dataDir, projectId))).isFile;
+    } catch { /* no design yet */ }
+    if (!saved && !all.isOpen(projectId)) return null;
+    return await this.queued(projectId, async () => {
+      await this.session(projectId); // starts it and sets the epoch
+      return this.views.has(projectId)
+        ? await this.inspect(projectId, true)
+        : await this.afterChange(projectId, "system", false);
+    });
+  }
+
+  /**
+   * Save before a session stops (idle, eviction, shutdown). Called by CadSessions with the session
+   * that is closing: it is already out of the session map, so asking for it would start a new one.
+   */
+  async flush(projectId: string, session: CadSession): Promise<void> {
+    await session.client.callTool("call_command", {
       id: "file.save",
       params: { path: designPath(this.deps.dataDir, projectId).replaceAll("\\", "/") },
     }).catch(() => {});
+    if (this.epochs.get(projectId)?.session === session) {
+      this.epochs.delete(projectId);
+      this.forget(projectId);
+    }
   }
 }

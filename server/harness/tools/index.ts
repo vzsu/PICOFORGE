@@ -8,6 +8,7 @@ export { inspectGeometryTool } from "./inspectGeometry.ts";
 export { captureViewportTool } from "./captureViewport.ts";
 export { exportArtifactTool } from "./exportArtifact.ts";
 export { askUserTool } from "./askUser.ts";
+export { CAD_HARNESS_TOOLS } from "./cad.ts";
 
 import { searchDocsTool } from "./searchDocs.ts";
 import { submitDesignBriefTool } from "./submitDesignBrief.ts";
@@ -16,6 +17,7 @@ import { inspectGeometryTool } from "./inspectGeometry.ts";
 import { captureViewportTool } from "./captureViewport.ts";
 import { exportArtifactTool } from "./exportArtifact.ts";
 import { askUserTool } from "./askUser.ts";
+import { CAD_HARNESS_TOOLS } from "./cad.ts";
 
 export type Tool = typeof searchDocsTool; // all have the same shape
 
@@ -27,6 +29,8 @@ export const TOOLS = [
   captureViewportTool,
   exportArtifactTool,
   askUserTool,
+  // B-rep CAD (docs/16): the same cad_* tools MCP agents use, on this run's project
+  ...CAD_HARNESS_TOOLS,
 ] as const;
 
 export const TOOL_MAP = Object.fromEntries(TOOLS.map((t) => [t.name, t]));

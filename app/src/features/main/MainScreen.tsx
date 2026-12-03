@@ -95,10 +95,13 @@ export function MainScreen() {
     selected: selectedPart,
     onHover: setHoverPart,
     onSelect: setSelectedPart,
-    // Scene parts hide for everyone (node.hide/show, undoable); other rows hide locally.
-    hidden: view.sceneParts.size > 0 ? view.hidden : hiddenParts,
+    // Scene parts and B-rep bodies hide for everyone (node.hide/show, browser.visibility; both
+    // undoable); other rows hide locally.
+    hidden: view.sceneParts.size > 0 || view.cadParts.size > 0
+      ? hiddenParts.size > 0 ? new Set([...view.hidden, ...hiddenParts]) : view.hidden
+      : hiddenParts,
     onToggleHidden: (id) =>
-      view.sceneParts.has(id) ? view.togglePart(id) : setHiddenParts((h) => {
+      view.sceneParts.has(id) || view.cadParts.has(id) ? view.togglePart(id) : setHiddenParts((h) => {
         const n = new Set(h);
         if (n.has(id)) n.delete(id);
         else n.add(id);

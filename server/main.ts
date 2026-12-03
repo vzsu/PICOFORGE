@@ -118,7 +118,7 @@ async function startCad(dataDir: string) {
     let gateway: CadGateway | null = null;
     const sessions = new CadSessions(
       processFactory(cli, dataDir),
-      (projectId) => gateway?.flush(projectId) ?? Promise.resolve(),
+      (projectId, session) => gateway?.flush(projectId, session) ?? Promise.resolve(),
     );
     gateway = new CadGateway({ sessions, dataDir, emitAll: broadcastAll });
     setCad(gateway, registry);

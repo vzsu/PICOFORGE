@@ -69,7 +69,7 @@ export const parts: PartRow[] = [
   { id: "bores", name: "bores", visible: false },
 ];
 
-export const chatTabs = ["Chat", "Compute", "Logs", "Analytics"] as const;
+export const chatTabs = ["Chat", "CAD", "Compute", "Logs", "Analytics"] as const;
 export type ChatTab = (typeof chatTabs)[number];
 
 export const messages: ChatMessageMock[] = [

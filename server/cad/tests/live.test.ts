@@ -1,6 +1,6 @@
 // CAD-LIVE-01/02 (docs/16): the gateway against the real SolidCraft CLI, headless, on loopback.
 // Skipped when the CLI is not vendored (CI without the engine); no network beyond 127.0.0.1.
-import { assert, assertAlmostEquals, assertEquals } from "jsr:@std/assert@^1.0.0";
+import { assert, assertAlmostEquals, assertEquals, assertMatch } from "jsr:@std/assert@^1.0.0";
 import { join } from "jsr:@std/path@^1.0.0";
 import { CadGateway, type CadState } from "../gateway.ts";
 import { CadSessions, findCli, processFactory } from "../sessions.ts";
@@ -19,7 +19,7 @@ async function withEngine(
   let gw: CadGateway | null = null;
   const sessions = new CadSessions(
     processFactory(cli!, dataDir),
-    (id) => gw?.flush(id) ?? Promise.resolve(),
+    (id, s) => gw?.flush(id, s) ?? Promise.resolve(),
   );
   gw = new CadGateway({ sessions, dataDir, emitAll: (f) => frames.push(f) });
   try {
@@ -52,7 +52,10 @@ Deno.test({
       assert(plate, JSON.stringify(made.state.bodies));
       assertAlmostEquals(plate.volumeCm3 ?? 0, 1.0, 1e-6);
       assert((plate.massG ?? 0) > 0.9 && (plate.massG ?? 0) < 1.2, `ABS mass ${plate.massG}`);
-      assert(plate.viewUrl?.startsWith("/files/cad/live1/view/Plate-r"), String(plate.viewUrl));
+      assertMatch(
+        plate.viewUrl ?? "",
+        /^\/files\/cad\/live1\/view\/Plate-[a-z0-9]+r\d+\.lod\.pfm$/,
+      );
       const viewFile = join(dataDir, plate.viewUrl!.replace(/^\/files\//, ""));
       assert((await Deno.stat(viewFile)).size > 100, "a real view mesh");
       assertEquals(made.state.params.map((p) => p.name), ["w"]);
@@ -86,7 +89,7 @@ Deno.test({
       let gw: CadGateway | null = null;
       const s1 = new CadSessions(
         processFactory(cli!, dataDir),
-        (id) => gw?.flush(id) ?? Promise.resolve(),
+        (id, s) => gw?.flush(id, s) ?? Promise.resolve(),
       );
       gw = new CadGateway({ sessions: s1, dataDir, emitAll: () => {} });
       await gw.call("live2", { kind: "user", label: "studio" }, "solid.cylinder", {
@@ -96,6 +99,7 @@ Deno.test({
         body_name: "Pin",
       });
       await s1.closeAll();
+      assertEquals(s1.open, 0, "saving on stop must not start another engine process");
       assert((await Deno.stat(designPath(dataDir, "live2"))).isFile);
 
       const s2 = new CadSessions(processFactory(cli!, dataDir));

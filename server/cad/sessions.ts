@@ -163,6 +163,11 @@ export class CadSessions {
     if (oldest) await this.close(oldest.projectId);
   }
 
+  /** A session for the project is running or starting. */
+  isOpen(projectId: string): boolean {
+    return this.sessions.has(projectId);
+  }
+
   async sweepIdle(now = Date.now()): Promise<void> {
     for (const [id, p] of this.sessions) {
       const s = await p.catch(() => null);

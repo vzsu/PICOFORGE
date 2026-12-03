@@ -114,3 +114,16 @@ Starts after P9. Proposed spec wording: devlog 2026-12-01, SPEC-GAP-PRINT-01/02.
 - [ ] PERF · First open of a big pre-PFM build waits on the server once (V8: 11 s); precompute in the background at boot
 - [ ] PERF · Async GPU pick readback (WebGL2 fence) to remove the ~3 ms stall per hover pick
 - [ ] PERF · Per-part build cache (DATA-CACHE-*) so a param edit re-voxelises only the parts that read it
+
+## P2-CAD · B-rep CAD next to PicoGK behind one MCP (human 2026-12-03; docs/16, ADR-004 proposed)
+- [x] P2-CAD · (✓ 2026-12-03) SolidCraft 0.54.1 CLI vendored (SHA256 verified, not committed); headless loopback session per open project · tests: CAD-LIVE-01..03
+- [x] P2-CAD · (✓) Gateway: policy, path scope, per-project queue, STALE_REV, 60 edits/min, audit jsonl, save + simplified view meshes (session epoch names), cad.patch · tests: CAD-GW-01..14, SEC-FILES-02
+- [x] P2-CAD · (✓) MCP `cad_*` tools + guide §3/§9d; the in-app agent has the same tools · tests: GUIDE-02, HARNESS-CAD-01
+- [x] P2-CAD · (✓) CAD tab: command search + schema forms, parameters, timeline (edit/suppress/roll/delete), bodies (hide/show, material); B-rep bodies in viewport + explorer · tests: CAD-FORM-01..03, UI-FLOW-cad
+- [ ] P2-CAD · [needs human: accept ADR-004 + SPEC-GAP-CAD-01 wording for CLAUDE.md rule #1] · spec: docs/16
+- [ ] P2-CAD · One queue and one Ctrl+Z across both engines (R4/R6); `edit.checkpoint` around an agent turn · spec: docs/16 §3
+- [ ] P2-CAD · R8 16 MiB request cap per call; `pending` polling for long commands; limits as NEEDS_DECISION · spec: docs/16 §3
+- [ ] P2-CAD · R10 debounced save; a version per agent turn (Designs panel lists `cad/versions`) · spec: docs/16 §3
+- [ ] P2-CAD · Gizmo moves B-rep bodies (body move command); pick edges/faces in the viewport into a form field (`body_topology`) · spec: docs/16 §5
+- [ ] P2-CAD · Export from the CAD tab: STEP/3MF downloads served from `cad/<id>/exports/` (served list extended) · spec: docs/16 §4
+- [ ] P2-CAD · §6 crossing engines: `ctx.Import` (B-rep → PicoGK), linked PicoGK mesh in B-rep · spec: docs/16 §6

@@ -1,6 +1,6 @@
 // CAD-GW-01..12 (docs/16 R1–R11): the one door to the B-rep engine. A fake SolidCraft session
 // stands in for the CLI; the gateway, policy, queue, saving, view meshes, audit and patch are real.
-import { assert, assertEquals, assertRejects } from "jsr:@std/assert@^1.0.0";
+import { assert, assertEquals, assertMatch, assertRejects } from "jsr:@std/assert@^1.0.0";
 import { join } from "jsr:@std/path@^1.0.0";
 import { CAD_CALLS_PER_MINUTE, CadError, CadGateway } from "../gateway.ts";
 import { CadSessions, IDLE_MS, MAX_SESSIONS } from "../sessions.ts";
@@ -8,6 +8,17 @@ import { auditPath, cadDir, longPath } from "../paths.ts";
 import { isReadOnly, refusedReason, scopePaths } from "../policy.ts";
 import type { CadToolResult, CadTransport } from "../client.ts";
 import type { ServerFrame } from "../../domain/events.ts";
+import { z } from "zod";
+
+const Params = z.record(z.unknown());
+const Steps = z.array(z.object({ command: z.string(), params: Params.default({}) }));
+const Found = z.array(z.object({ id: z.string() }).passthrough());
+const StaleDetail = z.object({
+  current: z.object({
+    revision: z.number(),
+    timeline: z.array(z.object({ name: z.string() }).passthrough()),
+  }),
+});
 
 const ok = (v: unknown): CadToolResult => ({ ok: true, text: JSON.stringify(v), json: v });
 const err = (msg: string): CadToolResult => ({ ok: false, text: msg, json: null });
@@ -58,6 +69,7 @@ class FakeCad implements CadTransport {
   undo = 0;
   redo = 0;
   bodies: Body[] = [];
+  hidden = new Set<string>();
   timeline: Array<{ id: number; name: string; type: string }> = [];
   calls: string[] = [];
   received: Array<{ id: string; params: Record<string, unknown> }> = [];
@@ -77,13 +89,13 @@ class FakeCad implements CadTransport {
           timeline: this.timeline,
           params: [{ name: "w", expression: "20 mm" }],
           // as SolidCraft: no mass or material here (measure has them)
-          bodies: this.bodies.map((b) => ({ name: b.name, visible: true })),
+          bodies: this.bodies.map((b) => ({ name: b.name, visible: !this.hidden.has(b.name) })),
         });
       case "call_command":
-        return await this.command(String(args.id), (args.params ?? {}) as Record<string, unknown>);
+        return await this.command(String(args.id), Params.parse(args.params ?? {}));
       case "batch": {
         const snap = JSON.stringify([this.revision, this.undo, this.bodies, this.timeline]);
-        const steps = args.commands as Array<{ command: string; params: Record<string, unknown> }>;
+        const steps = Steps.parse(args.commands);
         for (let i = 0; i < steps.length; i++) {
           const r = await this.command(steps[i].command, steps[i].params ?? {});
           if (!r.ok) {
@@ -123,6 +135,8 @@ class FakeCad implements CadTransport {
     switch (id) {
       case "file.save":
         this.saved.push(String(p.path));
+        await Deno.mkdir(String(p.path).replace(/\/[^/]+$/, ""), { recursive: true });
+        await Deno.writeTextFile(String(p.path), `design r${this.revision}`);
         return ok({ saved: true });
       case "file.export_stl":
         await Deno.writeFile(String(p.path), boxStl(10));
@@ -142,6 +156,14 @@ class FakeCad implements CadTransport {
       }
       case "solid.noop":
         return ok({});
+      case "browser.visibility": {
+        for (const n of z.array(z.string()).parse(p.items)) {
+          if (p.visible) this.hidden.delete(n);
+          else this.hidden.add(n);
+        }
+        this.revision++;
+        return ok({ changed: 1 });
+      }
       case "solid.fail":
         return err("radius must be greater than 0");
       case "edit.undo":
@@ -175,16 +197,19 @@ async function rig(): Promise<Rig> {
   const dataDir = await Deno.makeTempDir({ prefix: "pf_cadgw_" });
   const fake = new FakeCad();
   const frames: ServerFrame[] = [];
-  const sessions = new CadSessions((projectId) =>
-    Promise.resolve({
-      projectId,
-      client: fake,
-      lastUsed: Date.now(),
-      isAlive: () => true,
-      stop: () => Promise.resolve(),
-    })
+  let gw: CadGateway | null = null;
+  const sessions = new CadSessions(
+    (projectId) =>
+      Promise.resolve({
+        projectId,
+        client: fake,
+        lastUsed: Date.now(),
+        isAlive: () => true,
+        stop: () => Promise.resolve(),
+      }),
+    (projectId, s) => gw?.flush(projectId, s) ?? Promise.resolve(),
   );
-  const gw = new CadGateway({ sessions, dataDir, emitAll: (f) => frames.push(f) });
+  gw = new CadGateway({ sessions, dataDir, emitAll: (f) => frames.push(f) });
   return {
     dataDir,
     fake,
@@ -222,14 +247,15 @@ Deno.test("CAD-GW-01 an edit saves the design, exports simplified view meshes, a
     assert(f.type === "cad.patch");
     assertEquals(f.actor, "studio");
     assertEquals(f.bodies.map((b) => b.name), ["Base"]);
-    assertEquals(f.bodies[0].viewUrl, "/files/cad/p1/view/Base-r2.lod.pfm");
+    assertMatch(f.bodies[0].viewUrl ?? "", /^\/files\/cad\/p1\/view\/Base-[a-z0-9]+r2\.lod\.pfm$/);
     assertEquals(f.bodies[0].volumeCm3, 1);
     assertEquals(
       [f.bodies[0].material, f.bodies[0].massG],
       ["PLA", 1.24],
       "mass and material from measure",
     );
-    assert((await Deno.stat(join(cadDir(r.dataDir, "p1"), "view", "Base-r2.lod.pfm"))).isFile);
+    const stem = f.bodies[0].viewUrl!.split("/").pop()!;
+    assert((await Deno.stat(join(cadDir(r.dataDir, "p1"), "view", stem))).isFile);
     assert(r.fake.saved.some((p) => p.endsWith("/cad/p1/design.sc")), "design.sc saved");
     const lines = (await Deno.readTextFile(auditPath(r.dataDir, "p1"))).trim().split("\n").map((
       l,
@@ -275,9 +301,9 @@ Deno.test("CAD-GW-03 policy: agents model but never reconfigure; nobody drives w
     );
     // the user's own panel may change engine settings (it reaches the engine)
     assertEquals(await code(r.gw.call("p1", user, "settings.theme", {})), "CAD_ERROR");
-    const found = await r.gw.find("p1", "box", "agent") as Array<{ id: string }>;
+    const found = Found.parse(await r.gw.find("p1", "box", "agent"));
     assertEquals(found.map((c) => c.id), ["solid.box", "sketch.line"]);
-    const forUser = await r.gw.find("p1", "box", "user") as Array<{ id: string }>;
+    const forUser = Found.parse(await r.gw.find("p1", "box", "user"));
     assertEquals(forUser.map((c) => c.id), ["solid.box", "settings.theme", "sketch.line"]);
     assertEquals(refusedReason("parameters.add", "agent"), null);
     assertEquals(refusedReason("config.add", "agent"), null, "design configurations stay allowed");
@@ -329,7 +355,7 @@ Deno.test("CAD-GW-05 a stale baseRevision is refused with the current design, an
       throw new Error("expected STALE_REV");
     } catch (e) {
       assert(e instanceof CadError && e.code === "STALE_REV", String(e));
-      const d = e.detail as { current: { revision: number; timeline: Array<{ name: string }> } };
+      const d = StaleDetail.parse(e.detail);
       assertEquals(d.current.revision, 2);
       assertEquals(d.current.timeline.map((t) => t.name), ["A"]);
     }
@@ -444,7 +470,10 @@ Deno.test("CAD-GW-10 only the current revision's view files are kept; undo patch
     const dir = cadDir(r.dataDir, "p1");
     const names = async (sub: string) => {
       const out: string[] = [];
-      for await (const e of Deno.readDir(join(dir, sub))) out.push(e.name);
+      // names carry the session epoch (Base-<epoch>r3): compare without it
+      for await (const e of Deno.readDir(join(dir, sub))) {
+        out.push(e.name.replace(/-[a-z0-9]+r(\d+)/, "-r$1"));
+      }
       return out.sort();
     };
     assertEquals(await names("parts"), ["A-r3.stl", "B-r3.stl"]);
@@ -507,4 +536,68 @@ Deno.test("CAD-GW-12 without the engine every call says CAD_OFF", async () => {
   assertEquals(gw.enabled, false);
   await assertRejects(() => gw.inspect("p1"), CadError, "not installed");
   assertEquals(await code(gw.call("p1", user, "solid.box", {})), "CAD_OFF");
+});
+
+Deno.test("CAD-GW-13 open: nothing started for a project without a design; after a restart the views are rebuilt under a new name", async () => {
+  const r = await rig();
+  try {
+    assertEquals(await r.gw.open("p1"), null);
+    assertEquals(
+      r.sessions.isOpen("p1"),
+      false,
+      "no engine process for a project without a design",
+    );
+    const first = await r.gw.call("p1", user, "solid.box", { name: "A" });
+    const before = first.state!.bodies[0].viewUrl!;
+    // the session stops (idle): saved through the closing session, no new process started for it
+    await r.sessions.close("p1");
+    assertEquals(r.sessions.isOpen("p1"), false);
+    const reopened = await r.gw.open("p1");
+    assert(reopened);
+    const after = reopened.bodies[0].viewUrl!;
+    assert(after !== before, `a new session names its view files anew (${before} → ${after})`);
+    assertEquals(after.replace(/-[a-z0-9]+r/, "-r"), before.replace(/-[a-z0-9]+r/, "-r"));
+    const view: string[] = [];
+    for await (const e of Deno.readDir(join(cadDir(r.dataDir, "p1"), "view"))) view.push(e.name);
+    assertEquals(view, [after.split("/").pop()], "the old session's files are pruned");
+    assertEquals(
+      r.fake.saved.filter((p) => p.endsWith("design.sc")).length,
+      2,
+      "saved once per change and once on stop",
+    );
+  } finally {
+    await r.done();
+  }
+});
+
+Deno.test("CAD-GW-14 a hidden body stays listed (to show it again) without a view mesh; showing it brings one back", async () => {
+  const r = await rig();
+  try {
+    await r.gw.batch("p1", user, [{ command: "solid.box", params: { name: "A" } }, {
+      command: "solid.box",
+      params: { name: "B" },
+    }]);
+    const hid = await r.gw.call("p1", user, "browser.visibility", { visible: false, items: ["B"] });
+    const b = hid.state!.bodies.find((x) => x.name === "B")!;
+    assertEquals(
+      [b.visible, b.viewUrl],
+      [false, null],
+      "measure's reply has no `visible`: the hidden flag must survive",
+    );
+    assertEquals(hid.state!.bodies.find((x) => x.name === "A")!.visible, true);
+    const view: string[] = [];
+    for await (const e of Deno.readDir(join(cadDir(r.dataDir, "p1"), "view"))) {
+      view.push(e.name.replace(/-[a-z0-9]+r/, "-r"));
+    }
+    assertEquals(view, ["A-r4.lod.pfm"]);
+    const shown = await r.gw.call("p1", user, "browser.visibility", {
+      visible: true,
+      items: ["B"],
+    });
+    assert(shown.state!.bodies.every((x) => x.visible && x.viewUrl));
+    const last = r.frames.at(-1)!;
+    assert(last.type === "cad.patch" && last.bodies.length === 2);
+  } finally {
+    await r.done();
+  }
 });

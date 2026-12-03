@@ -1,5 +1,6 @@
 // server/mcp/cadTools.ts — the B-rep CAD tools agents see on PicoForge's one MCP (docs/16 R1–R3)
 // Each forwards to the CAD gateway with the agent as actor; the gateway applies the rules.
+// The in-app agent gets the very same tools (server/harness/tools/cad.ts): one handler, two doors.
 
 import { z } from "zod";
 import type { AgentTool, McpToolResult } from "./agentTools.ts";
@@ -25,8 +26,10 @@ function out(v: unknown, isError = false): McpToolResult {
 const bad = (code: string, message: string, extra: Record<string, unknown> = {}) =>
   out({ ok: false, code, message, ...extra }, true);
 
-const agent = (origin: string) => ({
-  kind: "agent" as const,
+type Actor = { kind: "agent"; label: string };
+/** An MCP client's actor label: "mcp:<client>" (what the panel shows as "Changed by <client>"). */
+export const mcpActor = (origin: string): Actor => ({
+  kind: "agent",
   label: `mcp:${origin.replace(/[^\w.-]/g, "-").slice(0, 64)}`,
 });
 
@@ -46,6 +49,10 @@ async function withProject(
   try {
     return out(await fn(gateway, p.data.projectId));
   } catch (e) {
+    if (e instanceof z.ZodError) {
+      const i = e.issues[0];
+      return bad("INVALID_INPUT", `${i?.path.join(".") || "input"}: ${i?.message ?? "invalid"}`);
+    }
     if (e instanceof CadError) {
       const next = e.code === "STALE_REV"
         ? "Re-read with cad_inspect and retry with the new revision."
@@ -62,7 +69,15 @@ async function withProject(
 
 const P = { projectId: { type: "string", description: "From open_project." } };
 
-export const CAD_TOOLS: readonly AgentTool[] = [
+/** A CAD tool as both doors use it: `exec` runs it for an actor. */
+export interface CadToolSpec {
+  name: string;
+  description: string;
+  inputSchema: { type: "object"; properties: Record<string, unknown>; required: string[] };
+  exec(args: Record<string, unknown>, actor: Actor): Promise<McpToolResult>;
+}
+
+export const CAD_TOOL_SPECS: readonly CadToolSpec[] = [
   {
     name: "cad_skill",
     description:
@@ -72,7 +87,7 @@ export const CAD_TOOLS: readonly AgentTool[] = [
       properties: { ...P, skill: { type: "string" }, file: { type: "string" } },
       required: ["projectId", "skill"],
     },
-    run: (args) =>
+    exec: (args) =>
       withProject(args, (g, id) => {
         const a = z.object({
           skill: z.string().min(1).max(80),
@@ -90,7 +105,7 @@ export const CAD_TOOLS: readonly AgentTool[] = [
       properties: { ...P, query: { type: "string" } },
       required: ["projectId", "query"],
     },
-    run: (args) =>
+    exec: (args) =>
       withProject(
         args,
         (g, id) =>
@@ -106,7 +121,7 @@ export const CAD_TOOLS: readonly AgentTool[] = [
       properties: { ...P, id: { type: "string" } },
       required: ["projectId", "id"],
     },
-    run: (args) =>
+    exec: (args) =>
       withProject(args, () => {
         const id = z.object({ id: z.string().min(1).max(120) }).parse(args).id;
         const refused = refusedReason(id, "agent");
@@ -136,14 +151,14 @@ export const CAD_TOOLS: readonly AgentTool[] = [
       },
       required: ["projectId", "id"],
     },
-    run: (args, _deps, origin) =>
+    exec: (args, actor) =>
       withProject(args, (g, id) => {
         const a = z.object({
           id: z.string().min(1).max(120),
           params: z.record(z.unknown()).default({}),
           baseRevision: z.number().int().optional(),
         }).parse(args);
-        return g.call(id, agent(origin), a.id, a.params, a.baseRevision);
+        return g.call(id, actor, a.id, a.params, a.baseRevision);
       }),
   },
   {
@@ -166,7 +181,7 @@ export const CAD_TOOLS: readonly AgentTool[] = [
       },
       required: ["projectId", "steps"],
     },
-    run: (args, _deps, origin) =>
+    exec: (args, actor) =>
       withProject(args, (g, id) => {
         const a = z.object({
           steps: z.array(
@@ -177,7 +192,7 @@ export const CAD_TOOLS: readonly AgentTool[] = [
           ).min(1).max(200),
           baseRevision: z.number().int().optional(),
         }).parse(args);
-        return g.batch(id, agent(origin), a.steps, a.baseRevision);
+        return g.batch(id, actor, a.steps, a.baseRevision);
       }),
   },
   {
@@ -189,7 +204,7 @@ export const CAD_TOOLS: readonly AgentTool[] = [
       properties: { ...P, measure: { type: "boolean" } },
       required: ["projectId"],
     },
-    run: (args) =>
+    exec: (args) =>
       withProject(
         args,
         (g, id) =>
@@ -205,7 +220,7 @@ export const CAD_TOOLS: readonly AgentTool[] = [
       properties: { ...P, body: { type: "string" } },
       required: ["projectId"],
     },
-    run: (args) =>
+    exec: (args) =>
       withProject(
         args,
         (g, id) => g.measure(id, z.object({ body: z.string().optional() }).parse(args).body),
@@ -220,7 +235,7 @@ export const CAD_TOOLS: readonly AgentTool[] = [
       properties: { ...P, body: { type: "string" } },
       required: ["projectId", "body"],
     },
-    run: (args) =>
+    exec: (args) =>
       withProject(
         args,
         (g, id) => g.topology(id, z.object({ body: z.string().min(1) }).parse(args).body),
@@ -230,12 +245,20 @@ export const CAD_TOOLS: readonly AgentTool[] = [
     name: "cad_undo",
     description: "Undo the last B-rep CAD change in this project.",
     inputSchema: { type: "object", properties: P, required: ["projectId"] },
-    run: (args, _deps, origin) => withProject(args, (g, id) => g.undo(id, agent(origin))),
+    exec: (args, actor) => withProject(args, (g, id) => g.undo(id, actor)),
   },
   {
     name: "cad_redo",
     description: "Redo the last undone B-rep CAD change in this project.",
     inputSchema: { type: "object", properties: P, required: ["projectId"] },
-    run: (args, _deps, origin) => withProject(args, (g, id) => g.redo(id, agent(origin))),
+    exec: (args, actor) => withProject(args, (g, id) => g.redo(id, actor)),
   },
 ];
+
+/** The MCP door: the same tools, the client as actor. */
+export const CAD_TOOLS: readonly AgentTool[] = CAD_TOOL_SPECS.map((t) => ({
+  name: t.name,
+  description: t.description,
+  inputSchema: t.inputSchema,
+  run: (args, _deps, origin) => t.exec(args, mcpActor(origin)),
+}));

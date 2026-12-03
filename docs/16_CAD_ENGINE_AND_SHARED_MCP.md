@@ -42,7 +42,7 @@ see or reach SolidCraft's port or token. There is one tool list, one set of limi
 **R2 · Same tools for everyone.** The in-app prompt panel's agent, external agents (MCP) and the
 user's own clicks in the CAD panel all go through the same gateway functions, so behaviour is
 identical and every change shows live in every window. Only the actor differs:
-`user`, `agent:internal`, `mcp:<client>`.
+`studio` (the user's panel), `agent` (the in-app agent), `mcp:<client>` (external agents).
 
 **R3 · Namespaces.** PicoGK tools keep their names (`submit_design_brief`, `run_picogk`,
 `set_param`, …). B-rep tools are `cad_*`:
@@ -88,9 +88,12 @@ project's `cad/` folder and exports the view meshes. Each agent turn and each us
 keeps a copy in `cad/versions/<n>.sc` (the Designs panel lists them). An audit line per call goes
 to `cad/commands.jsonl`: time, actor, command id, ok/error, ms. Parameters are not logged.
 
-**R11 · Live view.** After a mutating call the window receives `cad.patch {projectId, revision,
-timeline, params, bodies, viewUrl}`; the viewport loads the GLB (simplified once, as for PicoGK) and
-the CAD panel refreshes. External agents' work therefore appears as it happens.
+**R11 · Live view.** After a mutating call the window receives `cad.patch {projectId, actor,
+revision, undo, redo, timeline, params, bodies[{name, material, massG, volumeCm3, closed, visible,
+viewUrl}]}`. Each visible body is exported as STL and simplified once on the server to a PFM2 view
+mesh (as for PicoGK builds), named per session epoch and revision so no cache shows an old mesh; the
+viewport loads those and the CAD panel refreshes. External agents' work therefore appears as it
+happens.
 
 **R12 · Network and secrets.** Loopback only (SolidCraft refuses anything else; PicoForge keeps its
 HOST rule). No key, token or path outside the data folder appears in a reply to an agent.
@@ -108,11 +111,13 @@ SolidCraft 0.54.1 (MIT/Apache-2.0)" in About refers to it by name, which that li
   private/cad/<projectId>.json            session url + token (never served)
   cad/<projectId>/design.sc               the B-rep design (source of truth)
   cad/<projectId>/versions/<n>.sc         saved versions
-  cad/<projectId>/view/design.glb         tessellated bodies for the viewport (served)
+  cad/<projectId>/parts/<body>-<epoch>r<rev>.stl      body export (not served)
+  cad/<projectId>/view/<body>-<epoch>r<rev>.lod.pfm   simplified view mesh (served)
   cad/<projectId>/commands.jsonl          audit
+  cache/solidcraft-<version>-commands.json   command registry with input schemas
 ```
 
-`/files` serves `cad/<projectId>/view/*.glb` and `*.pfm` only (SEC-FILES-01 extended).
+`/files` serves `cad/<projectId>/view/*.pfm` and `*.glb` only (SEC-FILES-02).
 
 ## 5. UI (PicoForge's own look, docs/02)
 
@@ -138,3 +143,31 @@ SolidCraft 0.54.1 (MIT/Apache-2.0)" in About refers to it by name, which that li
 `CAD-GW-01..` gateway rules (queue, policy, stale revision, audit, path scope) against a fake session;
 `CAD-LIVE-01` one real session: box → fillet → parameter change → saved `.sc` reopens identical;
 `UI-FLOW-cad` the CAD tab builds a part from the form, edits it in the timeline, undoes it.
+
+## 8. Implementation status (2026-12-03)
+
+Done and tested:
+- Gateway (`server/cad/gateway.ts`) with R1–R3, R5, R7, R9 (named features and parameters by
+  convention, guide §9d), R11, R12, and a per-project FIFO queue for B-rep edits.
+- Sessions (`server/cad/sessions.ts`): lazy start, at most 3, idle stop after a save through the
+  closing session, crash restart. A project without a design starts no engine process.
+- MCP `cad_*` tools; the in-app agent gets the same handlers (`server/harness/tools/cad.ts`).
+- REST for the panel: `/api/cad/status`, `/api/cad/commands[/:id]`, `/api/projects/:id/cad`
+  (+ `call`, `batch`, `undo`, `redo`, `version`).
+- CAD tab: command search over every allowed command and browse groups (Sketch, Solid, Surface,
+  Sheet, Construct, Assembly, Material, Inspect, Export); a form from each command's schema;
+  parameters edited in place and added; timeline Edit (named inputs, or the definition as JSON),
+  Suppress/Resume, Roll here/Roll to end, Delete (two clicks); bodies with material, mass and
+  volume, Hide/Show (`browser.visibility`, undoable, shared).
+- Viewport and explorer show B-rep bodies next to PicoGK parts; the readout sums both.
+- Tests: CAD-GW-01..14, CAD-LIVE-01..03, CAD-FORM-01..03, HARNESS-CAD-01, SEC-FILES-02,
+  UI-FLOW-cad.
+
+Not yet (BACKLOG P2-CAD):
+- R4 across engines (one queue for B-rep and scene edits; waiting while a gizmo drags).
+- R6 one Ctrl+Z across both engines, and `edit.checkpoint` around an agent turn.
+- R8 16 MiB request cap per call and `pending` polling for long commands; a limit answers
+  `RATE_LIMIT` with options today, not `NEEDS_DECISION`.
+- R10 debounced save and a version per agent turn (each change is saved at once today).
+- Moving B-rep bodies with the viewport gizmo, picking edges/faces in the viewport for a form field.
+- §6 crossing engines.

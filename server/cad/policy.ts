@@ -98,7 +98,7 @@ export function scopePaths(
 
 /** Commands that only read: they skip the write queue and the save/export step. */
 export function isReadOnly(command: string): boolean {
-  return /^(inspect|measure|diagnostics|parameters\.list|timeline\.list|document\.inspect|body\.list|select\.)/
+  return /^(inspect|measure|diagnostics|parameters\.(list|users|graph|complete)|timeline\.(list|dependents)|document\.inspect|body\.list|select\.)/
     .test(command) ||
     command.endsWith(".list") || command.endsWith(".get") || command.endsWith(".inspect");
 }

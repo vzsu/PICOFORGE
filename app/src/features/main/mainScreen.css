@@ -671,3 +671,163 @@ button.pf-face:hover { background: var(--raised); color: var(--ink); }
 
 /* Settings → MCP: the agent prompt block (UX-4) */
 .pf-settings-prompt { white-space: pre-wrap; max-height: 220px; overflow: auto; margin: 0; }
+
+/* ─── CAD tab (docs/16 §5): B-rep commands, parameters, timeline, bodies ────────────────────── */
+.pf-thread[hidden] { display: none; }
+.pf-cad-scroll { padding-top: 18px; }
+.pf-cad { display: flex; flex-direction: column; gap: 10px; }
+.pf-cad-head { display: flex; align-items: center; gap: 8px; padding: 0 2px; }
+.pf-cad-head-actions { margin-left: auto; display: inline-flex; gap: 4px; }
+.pf-cad-status { color: var(--ink-3); font-weight: 400; font-size: 12px; line-height: 1.4; padding: 0 2px; display: flex; align-items: center; gap: 8px; min-height: 17px; }
+.pf-cad-act {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--ink-2);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  padding: 5px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--t-micro), color var(--t-micro);
+}
+.pf-cad-act:hover:not(:disabled) { background: var(--raised); color: var(--ink); }
+.pf-cad-act:disabled { opacity: 0.4; cursor: default; }
+.pf-cad-act.is-danger { color: var(--accent); border-color: var(--accent); }
+.pf-cad-eye { padding: 4px 7px; font-size: 10px; }
+.pf-cad-x { background: none; border: 0; color: var(--ink-3); font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px; }
+.pf-cad-x:hover { color: var(--ink); }
+
+/* the search stays in reach while the lists scroll; its bar covers what scrolls under it */
+.pf-cad-searchbar {
+  position: sticky;
+  top: -18px; /* the scroll area's top padding */
+  z-index: 1;
+  background: var(--panel);
+  padding: 18px 0 2px;
+  margin-top: -14px;
+}
+.pf-cad-search {
+  width: 100%;
+  background: var(--card);
+  border: 1px solid transparent;
+  border-radius: var(--r-cell);
+  padding: 10px 12px;
+  font-size: 14px;
+  color: var(--ink);
+  outline: none;
+}
+.pf-cad-search:focus { border-color: var(--ink-3); }
+.pf-cad-search::placeholder { color: var(--ink-3); }
+.pf-cad-groups { display: flex; flex-wrap: wrap; gap: 4px; }
+.pf-cad-groups .pf-mode { background: var(--card); }
+
+.pf-cad-list { margin: 0; }
+.pf-cad-results { max-height: 280px; overflow-y: auto; }
+.pf-cad-row {
+  position: relative;
+  min-height: 38px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  color: inherit;
+}
+/* hairline between rows, inset like the brief rows */
+.pf-cad-list > li { position: relative; }
+.pf-cad-list > li + li::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 0;
+  height: 1px;
+  background: var(--line);
+}
+.pf-cad-cmd { cursor: pointer; }
+.pf-cad-cmd:hover, .pf-cad-cmd.is-on { background: var(--raised); }
+.pf-cad-cmd .readout { font-size: 11px; font-weight: 400; }
+.pf-cad-grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pf-cad-idx { width: 18px; font-size: 11px; font-weight: 400; }
+.pf-cad-val { white-space: nowrap; font-size: 12px; font-weight: 400; min-width: 52px; text-align: right; }
+.pf-cad-type { font-size: 9.5px; padding: 3px 7px; }
+.pf-cad-row.is-off { opacity: 0.45; }
+.pf-cad-row .is-suppressed { text-decoration: line-through; }
+.pf-cad-warn { color: var(--warn); font-size: 11px; }
+.pf-cad-actions { display: none; gap: 4px; }
+.pf-cad-feature:hover .pf-cad-actions, .pf-cad-feature:focus-within .pf-cad-actions { display: inline-flex; }
+.pf-cad-feature:hover .pf-cad-type, .pf-cad-feature:focus-within .pf-cad-type { display: none; }
+
+.pf-cad-inline {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 4px 6px;
+  width: 96px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink);
+  outline: none;
+}
+.pf-cad-inline:hover { border-color: var(--line); }
+.pf-cad-inline:focus { border-color: var(--ink-3); background: var(--bg); }
+.pf-cad-inline::placeholder { color: var(--ink-3); }
+.pf-cad-mat { width: 112px; color: var(--ink-2); }
+select.pf-cad-inline option, select.pf-cad-input option { background: var(--card); color: var(--ink); }
+
+.pf-cad-section-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 4px 0 12px; }
+.pf-cad-empty { color: var(--ink-3); font-size: 13px; line-height: 1.5; padding: 4px 12px 0; }
+
+.pf-cad-form, .pf-cad-editor {
+  background: var(--card);
+  border-radius: var(--r-card);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pf-cad-editor { margin: 0 8px 10px; background: var(--bg); }
+.pf-cad-form-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.pf-cad-form-title { font-size: 15px; font-weight: 500; color: var(--ink); line-height: 1.3; margin-bottom: 5px; }
+.pf-cad-form-head .readout { font-size: 11px; font-weight: 400; }
+.pf-cad-field { display: flex; flex-direction: column; gap: 4px; }
+.pf-cad-field-name { font-family: var(--font-mono); font-size: 11px; color: var(--ink-2); }
+.pf-cad-req { color: var(--ink-3); margin-left: 3px; }
+.pf-cad-input {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ink);
+  outline: none;
+}
+.pf-cad-input:focus { border-color: var(--ink-3); }
+.pf-cad-json { resize: vertical; line-height: 1.4; }
+.pf-cad-vector { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 6px; }
+.pf-cad-hint { font-size: 11.5px; line-height: 1.4; color: var(--ink-3); }
+.pf-cad-more { align-self: flex-start; background: none; border: 0; color: var(--ink-2); font-size: 11px; font-weight: 400; cursor: pointer; padding: 2px 0; }
+.pf-cad-more:hover { color: var(--ink); }
+.pf-cad-problem { font-size: 12.5px; line-height: 1.45; color: var(--ink); border-left: 2px solid var(--accent); padding: 2px 0 2px 8px; }
+.pf-cad-banner { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; background: var(--card); border-radius: var(--r-cell); padding: 8px 8px 8px 10px; }
+.pf-cad-result { font-size: 11px; font-weight: 400; line-height: 1.45; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; max-height: 140px; overflow: auto; }
+.pf-cad-form-bar { display: flex; justify-content: flex-end; gap: 6px; }
+.pf-cad-run {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1;
+  color: var(--bg);
+  background: var(--ink);
+  border: 0;
+  border-radius: var(--r-pill);
+  padding: 8px 16px;
+  cursor: pointer;
+}
+.pf-cad-run:disabled { opacity: 0.5; cursor: default; }

@@ -114,7 +114,7 @@ export function mountCad(app: Hono, cad: CadWiring): void {
     const w = withGateway(id);
     if (!("g" in w)) return c.json(w.body, w.status);
     try {
-      return c.json({ cad: await w.g.inspect(id, true) });
+      return c.json({ cad: await w.g.open(id) });
     } catch (e) {
       const f = fail(e);
       return c.json(f.body, f.status);

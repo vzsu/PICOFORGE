@@ -3,6 +3,7 @@
 
 import { memo, useEffect, useRef, useState } from "react";
 import { DotGlyph } from "./Icons.tsx";
+import { CadPanel } from "./CadPanel.tsx";
 import { chatTabs, composerPlaceholder, MODE_ESTIMATE, MODES, type ChatTab, type Mode } from "../../mock/mainScreen.ts";
 import type { MainView, StatusView } from "./view.ts";
 
@@ -144,7 +145,12 @@ export function ChatColumn({ view }: { view: MainView }) {
         ))}
       </div>
 
-      <div className="pf-thread" data-testid="thread" ref={threadRef}>
+      {tab === "CAD" && (
+        <div className="pf-thread pf-cad-scroll" data-testid="cad-scroll">
+          <CadPanel live={view.live} />
+        </div>
+      )}
+      <div className="pf-thread" data-testid="thread" ref={threadRef} hidden={tab === "CAD"}>
         <MessageList messages={view.messages} />
 
         {view.brief && (
@@ -186,7 +192,7 @@ export function ChatColumn({ view }: { view: MainView }) {
           className="pf-input"
           data-testid="composer"
           rows={1}
-          placeholder={composerPlaceholder}
+          placeholder={tab === "CAD" ? "Ask the agent to model or change the CAD design…" : composerPlaceholder}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {

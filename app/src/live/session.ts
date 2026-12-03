@@ -471,6 +471,14 @@ class LiveSession {
     });
   }
 
+  private readonly eventHooks = new Set<(ev: WsEvent) => void>();
+
+  /** Other stores (the CAD panel) follow server frames too; returns unsubscribe. */
+  onEvent(fn: (ev: WsEvent) => void): () => void {
+    this.eventHooks.add(fn);
+    return () => this.eventHooks.delete(fn);
+  }
+
   subscribe = (l: Listener) => {
     this.listeners.add(l);
     return () => this.listeners.delete(l);
@@ -695,6 +703,7 @@ class LiveSession {
         return;
       }
       this.set(reduce(this.state, ev));
+      for (const h of this.eventHooks) h(ev);
       if (ev.type === "geometry.ready") {
         void this.refreshFiles(ev.runId);
         this.sceneSoon(); // the build registered its parts in the scene
