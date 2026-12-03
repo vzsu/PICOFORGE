@@ -250,6 +250,39 @@ export const SessionFocusEvent = withSeq({
   origin: z.string(),
 });
 
+/**
+ * docs/16 R11: a project's B-rep design changed (any actor). The CAD panel and the viewport follow:
+ * timeline, parameters, and each visible body with its simplified viewport mesh.
+ */
+export const CadPatchEvent = withSeq({
+  type: z.literal("cad.patch"),
+  projectId: z.string(),
+  actor: z.string(),
+  revision: z.number().int(),
+  undo: z.number().int(),
+  redo: z.number().int(),
+  timeline: z.array(
+    z.object({
+      id: z.number(),
+      name: z.string(),
+      type: z.string(),
+      suppressed: z.boolean(),
+      rolled_back: z.boolean(),
+      error: z.string().nullable(),
+      warning: z.string().nullable(),
+    }).passthrough(),
+  ).max(5000),
+  params: z.array(z.record(z.unknown())).max(5000),
+  bodies: z.array(z.object({
+    name: z.string(),
+    material: z.string().nullable(),
+    massG: z.number().nullable(),
+    volumeCm3: z.number().nullable(),
+    closed: z.boolean().nullable(),
+    viewUrl: z.string().nullable(),
+  })).max(256),
+});
+
 /** docs/04 §4 cmd.ack: the command committed (editId null for run.* and variant.fork). */
 export const CmdAckEvent = withSeq({
   type: z.literal("cmd.ack"),
@@ -293,6 +326,7 @@ export const ServerEventSchema = z.discriminatedUnion("type", [
   ErrorEvent,
   PongEvent,
   SessionFocusEvent,
+  CadPatchEvent,
   CmdAckEvent,
   CmdRejectEvent,
   ScenePatchEvent,

@@ -33,6 +33,7 @@ import { type BusDeps, defaultVariant, dispatch, redo, undo } from "../scene/bus
 import { sceneLoad, variantGet, variantsForProject } from "../scene/store.ts";
 import type { CommandError, CommandResult, Effect } from "../domain/commands.ts";
 import type { Result } from "../domain/result.ts";
+import { type CadWiring, mountCad } from "./cadRoutes.ts";
 
 const log = makeLogger("http");
 
@@ -62,7 +63,10 @@ async function parseBody<T>(
 
 // ─── Router factory ──────────────────────────────────────────────────────────
 
-export function buildRouter(supervisor?: EngineSupervisor): Hono {
+export function buildRouter(
+  supervisor?: EngineSupervisor,
+  cad: CadWiring = { gateway: null, registry: null },
+): Hono {
   const app = new Hono();
 
   // ── Security token middleware (SYS_DESIGN §10) ──────────────────────────
@@ -556,6 +560,9 @@ public class Design {
       }
     });
   });
+
+  // ── B-rep CAD (docs/16): the panel's door; agents use the same gateway via cad_* tools ──
+  mountCad(app, cad);
 
   // ── MCP (docs/14): agents drive the studio; the open window shows their work live ──────────
 

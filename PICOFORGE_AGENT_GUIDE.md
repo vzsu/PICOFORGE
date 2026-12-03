@@ -80,6 +80,15 @@ After adding the server, reload MCP servers so the tools appear.
 | `transform_part` | `projectId`, `node`, `trs`, `baseRev?` | Moves, rotates or scales a part in the assembly. |
 | `add_op` | `projectId`, `op` (`union` / `subtract` / `intersect`), `inputs[]`, `name?` | Combines parts with a boolean; returns the new node. |
 | `fork_variant` | `projectId`, `name` | Copies the scene into a new variant to try an alternative. |
+| `cad_skill` | `projectId`, `skill`, `file?` | The B-rep engine's own modelling guide. Read `solidcraft-modeling` (`SKILL.md`) once before modelling. |
+| `cad_find_commands` | `projectId`, `query` | Searches the B-rep CAD commands (sketch, solid, surface, sheet metal, assembly, parameters …). |
+| `cad_describe` | `projectId`, `id` | One CAD command's documentation and JSON input schema. |
+| `cad_call` | `projectId`, `id`, `params`, `baseRevision?` | Runs one B-rep command, exactly as the user's CAD panel does. |
+| `cad_batch` | `projectId`, `steps[]` (`{command, params}`), `baseRevision?` | Runs several commands in order, all or nothing; one undo step, one viewport update. |
+| `cad_inspect` | `projectId`, `measure?` | The B-rep design: `revision`, timeline, parameters, bodies with volume, mass and material. |
+| `cad_measure` | `projectId`, `body?` | Volume, area, centre of mass and bounding box of a body (or all). |
+| `cad_topology` | `projectId`, `body` | A body's faces and edges, to pick an edge or face by a point on it. |
+| `cad_undo`, `cad_redo` | `projectId` | Undo or redo the last B-rep change (anyone's: the user shares the history). |
 
 Resources: `picoforge://guide` (this file), `picoforge://api/picogk-card` (exact PicoGK signatures you
 may use), `picoforge://api/kit-card` (PicoForge.Kit helpers). Prompt: `forge_engineer {goal}`.
@@ -99,6 +108,11 @@ may use), `picoforge://api/kit-card` (PicoForge.Kit helpers). Prompt: `forge_eng
 | `CONTRACT_VIOLATION`, `COMPILE_ERROR`, `UNKNOWN_SYMBOL`, `BANNED_API` | Code rejected before running | Follow `repairHint` and the diagnostics (line and column) |
 | `RUNTIME_ERROR`, `TIMEOUT`, `OOM` | Build crashed or ran out of budget | Guard inputs; coarsen `voxel_size_mm`; fewer booleans |
 | `EMPTY_GEOMETRY`, `NOT_WATERTIGHT`, `ENVELOPE_EXCEEDED`, `BELOW_MIN_WALL` | Built, but the geometry check failed | Fix using the measured and required numbers in the payload |
+| `CAD_ERROR` | The B-rep engine refused the command; its message says why | Fix the parameters (`cad_describe` gives the schema) and retry |
+| `FORBIDDEN` | The CAD command changes the app, its windows or settings | Model with `sketch.*`, `solid.*`, `surface.*`, `parameters.*` and similar |
+| `OUT_OF_SCOPE` | A file path leaves the project's folder, or a URL was given | Use a relative path such as `exports/part.step` |
+| `RATE_LIMIT` | More than 60 CAD edits in a minute on this project | Group steps in one `cad_batch` |
+| `CAD_OFF` | The B-rep engine is not installed on this machine | Use the PicoGK tools; tell the human |
 
 ## 4. The working loop in detail
 
@@ -690,6 +704,44 @@ return ctx.UnionOfParts();                                        // what voxBui
 - **After the build:** `get_scene` lists the parts and parameters. `set_param` changes a value and
   rebuilds; the human's own edits in the window go through the same path, and they win over the
   brief's numbers on the next build.
+
+## 9d. Exact B-rep CAD next to PicoGK (`cad_*` tools)
+
+Each project has two engines, and you and the human share both through this one MCP:
+
+- **PicoGK (voxels):** lattices, gyroids, organic and field-driven shapes, heat exchangers,
+  printable-only geometry. Tools: `submit_design_brief`, `run_picogk`, `get_scene` and the rest.
+- **B-rep CAD (exact solids):** sketches with constraints, extrudes, revolves, fillets, chamfers,
+  shells, holes, threads, sheet metal, assemblies with joints, STEP export. Tools: `cad_*`.
+
+Pick by the part: machined or injection-moulded parts, and anything a supplier needs as STEP, go to
+B-rep CAD. Parts that only a printer can make go to PicoGK. A project can hold both; the viewport
+shows them together.
+
+**The loop:**
+
+1. `cad_skill` with `solidcraft-modeling` once per session.
+2. `cad_inspect`: note `revision`.
+3. Put every size that a human may want to change in a parameter first
+   (`parameters.add` with `name` and `expression`), then use the name in features (`"length": "w"`).
+4. One `cad_batch` per stage of the part (base, features, finishing), with `baseRevision`. Name
+   every feature and body (`name`, `body_name`).
+5. `cad_measure` after each stage; compare with what you computed. `material.assign` gives a body
+   its material, and its mass follows.
+6. `post_message` a short report. The human sees each change live in the CAD panel and the viewport.
+
+**Everything you make stays editable.** The human edits the same timeline and parameters in the
+CAD panel, and their change and yours go through the same queue. If they edit while you work you
+get `STALE_REV` with the current design; read it, then continue from it. Never undo the human's
+change to restore yours: ask in `post_message` instead.
+
+```json
+{"steps": [
+  {"command": "parameters.add", "params": {"name": "w", "expression": "20 mm"}},
+  {"command": "solid.box", "params": {"length": "w", "width": 10, "height": 5, "name": "Plate", "body_name": "Plate"}},
+  {"command": "material.assign", "params": {"bodies": ["Plate"], "material": "ABS Plastic"}}
+]}
+```
 
 ## 10. Repairing a failed build
 

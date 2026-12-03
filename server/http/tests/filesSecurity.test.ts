@@ -22,3 +22,18 @@ Deno.test("SEC-FILES-01 only run outputs with allowed extensions are servable", 
   assertEquals(ok("runs/01ABC/.hidden.json"), false);
   assertEquals(ok("runs/01ABC/job.exe"), false);
 });
+
+Deno.test("SEC-FILES-02 from a B-rep project only its simplified view meshes are servable (docs/16 R12)", () => {
+  const ok = (p: string) => resolveServable(DATA, p) !== null;
+  assertEquals(ok("cad/p1/view/Plate-r4.lod.pfm"), true);
+  assertEquals(ok("cad/p1/view/design.glb"), true);
+  assertEquals(ok("cad/p1/design.sc"), false, "the design file itself is not served");
+  assertEquals(ok("cad/p1/commands.jsonl"), false, "the audit log is not served");
+  assertEquals(ok("cad/p1/versions/1.sc"), false);
+  assertEquals(ok("cad/p1/parts/Plate-r4.stl"), false);
+  assertEquals(ok("cad/p1/view/notes.json"), false);
+  assertEquals(ok("cad/p1/view/../design.sc"), false);
+  assertEquals(ok("cad/../private/cad/p1.json"), false, "the session token file is never served");
+  assertEquals(ok("private/cad/p1.json"), false);
+  assertEquals(ok("cad/p.1/view/a.pfm"), false);
+});

@@ -10,6 +10,11 @@ import { EngineSupervisor } from "./engine/supervisor.ts";
 import { log } from "./log.ts";
 import { runGc } from "./db/gc.ts";
 import { launchDesktopApp } from "./desktop.ts";
+import { CadSessions, findCli, processFactory } from "./cad/sessions.ts";
+import { CadGateway } from "./cad/gateway.ts";
+import { loadRegistry } from "./cad/registry.ts";
+import { setCad } from "./mcp/cadTools.ts";
+import { broadcastAll } from "./http/ws.ts";
 
 async function main(): Promise<void> {
   const config = await loadConfig();
@@ -59,7 +64,9 @@ async function main(): Promise<void> {
     }
   }
 
-  const router = buildRouter(supervisor);
+  // B-rep CAD engine (docs/16 §2): optional; without the CLI the cad_* tools and the CAD tab say so
+  const cad = await startCad(config.DATA_DIR);
+  const router = buildRouter(supervisor, cad);
 
   log.info("Server starting", { host: config.HOST, port: config.PORT });
 
@@ -96,6 +103,43 @@ async function main(): Promise<void> {
   setTimeout(() => {
     runGc().catch((err) => log.error("Boot GC failed", { error: String(err) }));
   }, 30_000);
+}
+
+/** Sessions start lazily per project; on exit each open design is saved before its process stops. */
+async function startCad(dataDir: string) {
+  const cli = findCli(dataDir);
+  if (!cli) {
+    log.info("B-rep CAD engine not installed; CAD tab and cad_* tools stay off");
+    setCad(null, null);
+    return { gateway: null, registry: null };
+  }
+  try {
+    const registry = await loadRegistry(cli, dataDir);
+    let gateway: CadGateway | null = null;
+    const sessions = new CadSessions(
+      processFactory(cli, dataDir),
+      (projectId) => gateway?.flush(projectId) ?? Promise.resolve(),
+    );
+    gateway = new CadGateway({ sessions, dataDir, emitAll: broadcastAll });
+    setCad(gateway, registry);
+    const stop = () => {
+      sessions.closeAll().finally(() => Deno.exit(0));
+    };
+    try {
+      Deno.addSignalListener("SIGINT", stop);
+      if (Deno.build.os === "windows") Deno.addSignalListener("SIGBREAK", stop);
+      else Deno.addSignalListener("SIGTERM", stop);
+    } catch { /* signals unsupported here */ }
+    log.info("B-rep CAD engine ready", {
+      version: registry.version,
+      commands: registry.list().length,
+    });
+    return { gateway, registry };
+  } catch (e) {
+    log.warn("B-rep CAD engine failed to load; CAD stays off", { error: String(e) });
+    setCad(null, null);
+    return { gateway: null, registry: null };
+  }
 }
 
 main().catch((err) => {

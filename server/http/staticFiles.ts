@@ -39,14 +39,21 @@ export function resolveServable(dataDir: string, relPath: string): string | null
   } catch {
     return null;
   }
-  const root = resolve(dataDir, "runs");
   const abs = resolve(dataDir, rel);
-  const inside = relative(root, abs);
-  if (!inside || inside.startsWith("..") || isAbsolute(inside)) return null;
-  const parts = inside.replaceAll("\\", "/").split("/");
-  if (parts.some((p) => p.startsWith("."))) return null;
-  const ext = parts.at(-1)?.split(".").pop()?.toLowerCase() ?? "";
-  return SERVABLE_EXT.has(ext) ? abs : null;
+  const under = (root: string): string[] | null => {
+    const inside = relative(root, abs);
+    if (!inside || inside.startsWith("..") || isAbsolute(inside)) return null;
+    const parts = inside.replaceAll("\\", "/").split("/");
+    return parts.some((p) => p.startsWith(".")) ? null : parts;
+  };
+  const ext = abs.split(".").pop()?.toLowerCase() ?? "";
+  if (under(resolve(dataDir, "runs"))) return SERVABLE_EXT.has(ext) ? abs : null;
+  // docs/16 §4: a CAD design's viewport meshes only (never design.sc, versions or the audit log)
+  const cad = under(resolve(dataDir, "cad"));
+  if (cad && cad.length === 3 && /^[A-Za-z0-9_-]+$/.test(cad[0]) && cad[1] === "view") {
+    return ext === "pfm" || ext === "glb" ? abs : null;
+  }
+  return null;
 }
 
 /** GET /files/:path* — serve build outputs from DATA_DIR/runs */

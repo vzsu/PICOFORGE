@@ -20,6 +20,7 @@ import { join } from "jsr:@std/path@^1.0.0";
 import { geometryReadyFrameWithView } from "../http/geometry.ts";
 import { sceneParamValues, syncBuild } from "../scene/sync.ts";
 import { SCENE_TOOLS } from "./sceneTools.ts";
+import { CAD_TOOLS } from "./cadTools.ts";
 import { buildRepairHint, isBudgetExhausted } from "../harness/prompts/repair.ts";
 import { makeLogger } from "../log.ts";
 
@@ -627,9 +628,9 @@ export async function rebuildLatest(
   );
 }
 
-/** Every tool an agent sees: the build tools plus the scene tools (resolved lazily: no init cycle). */
+/** Every tool an agent sees: build, scene and B-rep CAD tools (resolved lazily: no init cycle). */
 export function allTools(): readonly AgentTool[] {
-  return [...AGENT_TOOLS, ...SCENE_TOOLS];
+  return [...AGENT_TOOLS, ...SCENE_TOOLS, ...CAD_TOOLS];
 }
 
 export async function callAgentTool(
